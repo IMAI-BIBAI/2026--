@@ -286,43 +286,6 @@ select option {
   min-width: 44px;
 }
 
-/* ===== 星空を上げ下げするバー（左下） ===== */
-#height-bar {
-  position: fixed;
-  left: calc(8px + env(safe-area-inset-left));
-  bottom: calc(12px + env(safe-area-inset-bottom));
-  z-index: 15;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 6px;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: 10px;
-  color: var(--text-dim);
-  font-size: 11px;
-  user-select: none;
-}
-
-#out-height {
-  min-width: 3em;
-  text-align: center;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
-
-#input-height {
-  /* 縦向きのスライダー（上が最大） */
-  writing-mode: vertical-lr;
-  direction: rtl;
-  width: 28px;
-  height: 180px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
 /* ===== 星の情報 ===== */
 #tooltip {
   position: fixed;
@@ -418,14 +381,5 @@ select option {
 
   #status {
     right: 96px;
-  }
-
-  /* スマートフォンでは時間の操作バーの上に置く */
-  #height-bar {
-    bottom: calc(66px + env(safe-area-inset-bottom));
-  }
-
-  #input-height {
-    height: 140px;
   }
 }

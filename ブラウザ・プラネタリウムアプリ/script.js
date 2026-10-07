@@ -27,7 +27,6 @@ const state = {
   placeName: '東京',
   view: { az: 180, alt: 30, fov: 100 }, // 視線の方位角・高度と視野（度）
   limitMag: 5.0, // 見える星の限界等級
-  horizonAlt: 0, // 地平線（地面）の高さ（度）。左下のバーで -30〜30 に変えられる
   speed: 1, // 時間の進む速さ（1 = 実時間、0 = 停止）
   playSpeed: 1, // 再生ボタンを押したときの速さ（速さの選択欄の値）
   selected: null, // クリックで選んだ天体 { kind: 'star', index } または { kind: 'body', id }
@@ -606,14 +605,13 @@ function drawStars() {
   const limit = effectiveLimitMag();
   const zoomBoost = clamp(Math.pow(60 / state.view.fov, 0.25), 0.8, 1.8);
   const hor = stars.hor;
-  const gu = groundU();
   for (const byColor of starBatches) for (const batch of byColor) batch.length = 0;
 
   for (let i = 0; i < stars.count; i++) {
     const m = stars.mag[i];
     if (m > limit) break; // 明るい順に並んでいるので、ここから先は見えない
     const u = hor[i * 3 + 2];
-    if (u < gu - 0.01) continue; // 地平線の下
+    if (u < -0.01) continue; // 地平線の下
     if (!project(hor[i * 3], hor[i * 3 + 1], u)) continue;
     if (!onScreen(px, py, 20)) continue;
     const d = limit - m; // 限界等級までの余裕
@@ -688,7 +686,7 @@ function drawConstellationNames() {
   ctx.lineJoin = 'round';
   constellations.labelNames.forEach((name, j) => {
     const i = j * 3;
-    if (hor[i + 2] < groundU() + 0.02) return;
+    if (hor[i + 2] < 0.02) return;
     if (!project(hor[i], hor[i + 1], hor[i + 2]) || !onScreen(px, py, 40)) return;
     drawLabel(name, px, py, 'rgba(150, 180, 240, 0.75)');
   });
@@ -705,7 +703,7 @@ function drawStarNames() {
   for (const [i, name] of namedStars) {
     if (stars.mag[i] > nameLimit) continue;
     const u = hor[i * 3 + 2];
-    if (u < groundU()) continue;
+    if (u < 0) continue;
     if (!project(hor[i * 3], hor[i * 3 + 1], u) || !onScreen(px, py, 60)) continue;
     drawLabel(name, px + 7, py - 6, 'rgba(255, 230, 170, 0.85)');
   }
@@ -749,7 +747,7 @@ function drawBodies() {
   ctx.lineJoin = 'round';
   for (const p of bodyPositions) {
     const id = p.body.id;
-    if (p.u < groundU() - 0.01) continue;
+    if (p.u < -0.01) continue;
     // 天王星・海王星は暗いので、空の条件で見えるときだけ
     if (id !== 'Sun' && id !== 'Moon' && p.mag > limit) continue;
     if (!project(p.e, p.n, p.u) || !onScreen(px, py, 50)) continue;
@@ -782,40 +780,20 @@ function drawBodies() {
   }
 }
 
-// 地平線の高さ（左下のバーで変える）。これより低い天体は地面に隠れる
-//   地面を表示していないときは本来の地平線（高度 0°）
-function groundU() {
-  return state.show.ground ? Math.sin(state.horizonAlt * DEG) : 0;
-}
-
-// 高度 hDeg の線（地平線）は画面上で円になる（ステレオ投影の性質）。その円を求める
-//   天頂方向を視線座標で表した (a, b, c)、t = sin(高度) として
-//   中心 (2a/(c+t), 2b/(c+t))・半径 2cos(高度)/|c+t|。c+t がほぼ 0 のときはまっすぐな線
-function altitudeCircle(hDeg) {
-  const a = proj.rz, b = proj.uz, c = proj.fz, s = proj.scale;
-  const t = Math.sin(hDeg * DEG), D = c + t;
-  if (Math.abs(D) < 0.003) {
-    return { line: true, y: proj.cy + ((c - t) / Math.max(b, 1e-6)) * s };
-  }
-  return {
-    line: false,
-    x: proj.cx + ((2 * a) / D) * s,
-    y: proj.cy - ((2 * b) / D) * s,
-    r: ((2 * Math.cos(hDeg * DEG)) / Math.abs(D)) * s,
-    groundOutside: D > 0, // 地面が円の外側か内側か
-  };
-}
-
+// 地平線は画面上で円になる（ステレオ投影の性質）。その中心と半径を求める
+//   天頂方向を視線座標で表した (a, b, c) から、中心 (2a/c, 2b/c)・半径 2/|c|
 function drawGround() {
-  const { w, h } = proj;
-  const hc = altitudeCircle(state.horizonAlt);
+  const a = proj.rz, b = proj.uz, c = proj.fz, s = proj.scale;
+  const { w, h, cx, cy } = proj;
   ctx.beginPath();
-  if (hc.line) {
-    ctx.rect(-10, hc.y, w + 20, h - hc.y + 10);
+  if (Math.abs(c) < 0.003) {
+    // ほぼ真横を向いているときは地平線がまっすぐな線になる
+    ctx.rect(-10, cy, w + 20, h - cy + 10);
   } else {
-    if (hc.groundOutside) ctx.rect(-10, -10, w + 20, h + 20);
-    ctx.moveTo(hc.x + hc.r, hc.y);
-    ctx.arc(hc.x, hc.y, hc.r, 0, Math.PI * 2);
+    const hx = cx + ((2 * a) / c) * s, hy = cy - ((2 * b) / c) * s, hr = (2 / Math.abs(c)) * s;
+    if (c > 0) ctx.rect(-10, -10, w + 20, h + 20); // 地面は円の外側
+    ctx.moveTo(hx + hr, hy);
+    ctx.arc(hx, hy, hr, 0, Math.PI * 2);
   }
   const day = daylight();
   ctx.fillStyle = rgbStr([lerp(11, 46, day), lerp(15, 58, day), lerp(13, 44, day)]);
@@ -823,22 +801,23 @@ function drawGround() {
 
   // 地平線
   ctx.beginPath();
-  if (hc.line) {
-    ctx.moveTo(0, hc.y);
-    ctx.lineTo(w, hc.y);
+  if (Math.abs(c) < 0.003) {
+    ctx.moveTo(0, cy);
+    ctx.lineTo(w, cy);
   } else {
-    ctx.arc(hc.x, hc.y, hc.r, 0, Math.PI * 2);
+    const hx = cx + ((2 * a) / c) * s, hy = cy - ((2 * b) / c) * s, hr = (2 / Math.abs(c)) * s;
+    ctx.arc(hx, hy, hr, 0, Math.PI * 2);
   }
   ctx.strokeStyle = 'rgba(130, 170, 140, 0.55)';
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  // 方角（地平線の上に置く）
+  // 方角
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.lineJoin = 'round';
   DIRECTIONS.forEach((label, k) => {
-    const v = altAzToVec(state.horizonAlt, k * 45);
+    const v = altAzToVec(0, k * 45);
     if (!project(v[0], v[1], v[2]) || !onScreen(px, py, 20)) return;
     const main = k % 2 === 0;
     ctx.font = main ? 'bold 16px sans-serif' : '13px sans-serif';
@@ -936,7 +915,7 @@ function pickObject(x, y) {
   const limit = effectiveLimitMag();
   const hor = stars.hor;
   for (let i = 0; i < stars.count && stars.mag[i] <= limit; i++) {
-    if (hor[i * 3 + 2] < groundU()) continue;
+    if (hor[i * 3 + 2] < 0) continue;
     if (!project(hor[i * 3], hor[i * 3 + 1], hor[i * 3 + 2])) continue;
     // 明るい星を少し選びやすく
     const d = Math.hypot(px - x, py - y) - Math.max(0, 2 - stars.mag[i]);
@@ -947,7 +926,7 @@ function pickObject(x, y) {
   }
   if (state.show.planets) {
     for (const p of bodyPositions) {
-      if (p.u < groundU() || !project(p.e, p.n, p.u)) continue;
+      if (p.u < 0 || !project(p.e, p.n, p.u)) continue;
       const d = Math.hypot(px - x, py - y) - 4;
       if (d < bestD) {
         bestD = d;
@@ -1135,9 +1114,9 @@ function togglePlay() {
 const SETTINGS_KEY = 'browser-planetarium-settings';
 
 function saveSettings() {
-  const { lat, lon, placeName, limitMag, show, playSpeed, horizonAlt } = state;
+  const { lat, lon, placeName, limitMag, show, playSpeed } = state;
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ lat, lon, placeName, limitMag, show, playSpeed, horizonAlt }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ lat, lon, placeName, limitMag, show, playSpeed }));
   } catch (e) {
     // 保存できない環境（プライベートモードなど）では何もしない
   }
@@ -1153,7 +1132,6 @@ function loadSettings() {
       state.placeName = String(s.placeName || '');
     }
     if (typeof s.limitMag === 'number') state.limitMag = clamp(s.limitMag, 1, 6.5);
-    if (typeof s.horizonAlt === 'number') state.horizonAlt = clamp(s.horizonAlt, -30, 30);
     if (s.show) Object.keys(state.show).forEach((k) => typeof s.show[k] === 'boolean' && (state.show[k] = s.show[k]));
     if (typeof s.playSpeed === 'number') state.playSpeed = state.speed = s.playSpeed;
   } catch (e) {
@@ -1227,8 +1205,6 @@ function syncPanel() {
   placeSelect.value = match ? match.value : 'custom';
   $('input-mag').value = state.limitMag;
   $('out-mag').textContent = state.limitMag.toFixed(1);
-  $('input-height').value = state.horizonAlt;
-  $('out-height').textContent = `${state.horizonAlt > 0 ? '+' : ''}${Math.round(state.horizonAlt)}°`;
   document.querySelectorAll('#mag-presets button').forEach((b) => {
     b.classList.toggle('active', Math.abs(parseFloat(b.dataset.mag) - state.limitMag) < 0.05);
   });
@@ -1313,21 +1289,6 @@ function setupPanel() {
     } catch (err) {
       msg.textContent = err.message;
     }
-  });
-
-  // 左下のバー：地平線（地面）の高さだけを上げ下げする。星の位置は変わらない
-  $('input-height').addEventListener('input', (e) => {
-    state.horizonAlt = clamp(Number(e.target.value), -30, 30);
-    syncPanel();
-    saveSettings();
-    requestRender();
-  });
-  // ダブルクリックで本来の地平線（0°）に戻す
-  $('input-height').addEventListener('dblclick', () => {
-    state.horizonAlt = 0;
-    syncPanel();
-    saveSettings();
-    requestRender();
   });
 
   // 空の暗さ
