@@ -27,6 +27,12 @@ const state = {
   view: { az: 180, alt: 30, fov: 100 }, // 視線の方位角・高度と視野（度）
   limitMag: 5.0, // 見える星の限界等級
   speed: 1, // 時間の進む速さ（1 = 実時間、0 = 停止）
+  show: {
+    lines: true, // 星座線
+    conNames: true, // 星座名
+    starNames: true, // 星の名前
+    ground: true, // 地面・地平線・方角
+  },
 };
 
 const VIEW_LIMITS = { minAlt: -20, maxAlt: 90, minFov: 5, maxFov: 200 };
@@ -286,6 +292,42 @@ function prepareStars() {
   });
 }
 
+// --- 星座線・星座名・星の名前の下ごしらえ ---
+const constellations = {
+  lineJ2000: null, // 星座線の頂点（J2000 単位ベクトル）
+  lineHor: null,
+  polylines: [], // [開始頂点番号, 頂点数] の並び
+  labelJ2000: null, // 星座名の位置
+  labelHor: null,
+  labelNames: [],
+};
+const namedStars = []; // [星の番号, 名前]
+
+function prepareConstellations() {
+  const verts = [];
+  Object.values(CONSTELLATION_LINES).forEach((segs) => {
+    segs.forEach((seg) => {
+      constellations.polylines.push([verts.length / 3, seg.length]);
+      seg.forEach(([ra, dec]) => verts.push(...radecToVec(ra, dec)));
+    });
+  });
+  constellations.lineJ2000 = new Float32Array(verts);
+  constellations.lineHor = new Float32Array(verts.length);
+
+  const labels = [];
+  Object.values(CONSTELLATION_NAMES).forEach(([name, ra, dec]) => {
+    constellations.labelNames.push(name);
+    labels.push(...radecToVec(ra, dec));
+  });
+  constellations.labelJ2000 = new Float32Array(labels);
+  constellations.labelHor = new Float32Array(labels.length);
+
+  for (let i = 0; i < stars.count; i++) {
+    const name = STAR_NAMES[stars.hip[i]];
+    if (name) namedStars.push([i, name]);
+  }
+}
+
 // --- 時刻・場所が変わったときだけ地平座標を計算し直す ---
 const skyCache = { key: '', matrix: null };
 
@@ -295,6 +337,8 @@ function updateSkyPositions() {
   skyCache.key = key;
   skyCache.matrix = horizonMatrix(state.date, state.lat, state.lon);
   transformToHorizon(skyCache.matrix, stars.j2000, stars.hor);
+  transformToHorizon(skyCache.matrix, constellations.lineJ2000, constellations.lineHor);
+  transformToHorizon(skyCache.matrix, constellations.labelJ2000, constellations.labelHor);
 }
 
 // ズームすると暗い星まで見えるようにする（双眼鏡で覗くイメージ）
@@ -341,6 +385,111 @@ function drawStars() {
   ctx.globalAlpha = 1;
 }
 
+function drawConstellationLines() {
+  const hor = constellations.lineHor;
+  ctx.strokeStyle = 'rgba(110, 150, 230, 0.45)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const [start, len] of constellations.polylines) {
+    let penDown = false;
+    for (let k = 0; k < len; k++) {
+      const i = (start + k) * 3;
+      if (!project(hor[i], hor[i + 1], hor[i + 2])) {
+        penDown = false;
+        continue;
+      }
+      if (penDown) ctx.lineTo(px, py);
+      else ctx.moveTo(px, py);
+      penDown = true;
+    }
+  }
+  ctx.stroke();
+}
+
+// 文字に黒いふちを付けて読みやすくする
+function drawLabel(text, x, y, color) {
+  ctx.strokeStyle = 'rgba(2, 4, 10, 0.8)';
+  ctx.lineWidth = 3;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+function drawConstellationNames() {
+  const hor = constellations.labelHor;
+  ctx.font = '12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  constellations.labelNames.forEach((name, j) => {
+    const i = j * 3;
+    if (hor[i + 2] < 0.02) return;
+    if (!project(hor[i], hor[i + 1], hor[i + 2]) || !onScreen(px, py, 40)) return;
+    drawLabel(name, px, py, 'rgba(150, 180, 240, 0.75)');
+  });
+}
+
+function drawStarNames() {
+  // ズームするほど暗い星まで名前を出す
+  const nameLimit = Math.min(1.6 + 2 * Math.max(0, Math.log10(90 / state.view.fov)), effectiveLimitMag());
+  const hor = stars.hor;
+  ctx.font = '12px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  for (const [i, name] of namedStars) {
+    if (stars.mag[i] > nameLimit) continue;
+    const u = hor[i * 3 + 2];
+    if (u < 0) continue;
+    if (!project(hor[i * 3], hor[i * 3 + 1], u) || !onScreen(px, py, 60)) continue;
+    drawLabel(name, px + 7, py - 6, 'rgba(255, 230, 170, 0.85)');
+  }
+}
+
+// 地平線は画面上で円になる（ステレオ投影の性質）。その中心と半径を求める
+//   天頂方向を視線座標で表した (a, b, c) から、中心 (2a/c, 2b/c)・半径 2/|c|
+function drawGround() {
+  const a = proj.rz, b = proj.uz, c = proj.fz, s = proj.scale;
+  const { w, h, cx, cy } = proj;
+  ctx.beginPath();
+  if (Math.abs(c) < 0.003) {
+    // ほぼ真横を向いているときは地平線がまっすぐな線になる
+    ctx.rect(-10, cy, w + 20, h - cy + 10);
+  } else {
+    const hx = cx + ((2 * a) / c) * s, hy = cy - ((2 * b) / c) * s, hr = (2 / Math.abs(c)) * s;
+    if (c > 0) ctx.rect(-10, -10, w + 20, h + 20); // 地面は円の外側
+    ctx.moveTo(hx + hr, hy);
+    ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+  }
+  ctx.fillStyle = '#0b0f0d';
+  ctx.fill('evenodd');
+
+  // 地平線
+  ctx.beginPath();
+  if (Math.abs(c) < 0.003) {
+    ctx.moveTo(0, cy);
+    ctx.lineTo(w, cy);
+  } else {
+    const hx = cx + ((2 * a) / c) * s, hy = cy - ((2 * b) / c) * s, hr = (2 / Math.abs(c)) * s;
+    ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+  }
+  ctx.strokeStyle = 'rgba(130, 170, 140, 0.55)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // 方角
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.lineJoin = 'round';
+  DIRECTIONS.forEach((label, k) => {
+    const v = altAzToVec(0, k * 45);
+    if (!project(v[0], v[1], v[2]) || !onScreen(px, py, 20)) return;
+    const main = k % 2 === 0;
+    ctx.font = main ? 'bold 16px sans-serif' : '13px sans-serif';
+    drawLabel(label, px, py + 6, k === 0 ? 'rgba(255, 140, 130, 0.95)' : main ? 'rgba(220, 230, 255, 0.9)' : 'rgba(170, 185, 215, 0.8)');
+  });
+}
+
 // --- 画面上部の情報 ---
 const DIRECTIONS = ['北', '北東', '東', '南東', '南', '南西', '西', '北西'];
 
@@ -378,7 +527,11 @@ function render() {
   updateProjection(w, h);
   updateSkyPositions();
   drawBackground();
+  if (state.show.lines) drawConstellationLines();
   drawStars();
+  if (state.show.ground) drawGround();
+  if (state.show.conNames) drawConstellationNames();
+  if (state.show.starNames) drawStarNames();
   updateStatus();
 }
 
@@ -491,6 +644,7 @@ function setupInput() {
 
 function main() {
   prepareStars();
+  prepareConstellations();
   setupInput();
   resizeCanvas();
 }
