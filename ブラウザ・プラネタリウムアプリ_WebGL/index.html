@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ブラウザ・プラネタリウム（WebGL 版）</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 星空を描くキャンバス（WebGL / Three.js） -->
+  <canvas id="sky" aria-label="星空"></canvas>
+  <!-- 星座名・星の名前などの文字を重ねて描くキャンバス -->
+  <canvas id="labels" aria-hidden="true"></canvas>
+
+  <!-- 上部の情報表示 -->
+  <header id="status">
+    <div id="status-time"></div>
+    <div id="status-view"></div>
+  </header>
+
+  <!-- 設定パネルの開閉ボタン -->
+  <button id="panel-toggle" type="button" aria-controls="panel" aria-expanded="false">☰ 設定</button>
+
+  <!-- 設定パネル -->
+  <aside id="panel" aria-label="設定">
+    <section>
+      <h2>日時</h2>
+      <input type="datetime-local" id="input-date" step="60">
+    </section>
+
+    <section>
+      <h2>場所</h2>
+      <select id="input-place">
+        <option value="43.0618,141.3545">札幌</option>
+        <option value="38.2682,140.8694">仙台</option>
+        <option value="35.6895,139.6917" selected>東京</option>
+        <option value="35.1815,136.9066">名古屋</option>
+        <option value="34.6937,135.5023">大阪</option>
+        <option value="34.3853,132.4553">広島</option>
+        <option value="33.5902,130.4017">福岡</option>
+        <option value="26.2124,127.6809">那覇</option>
+        <option value="24.3448,124.1572">石垣島</option>
+        <option value="-33.8688,151.2093">シドニー（南半球）</option>
+        <option value="custom">緯度・経度を入力</option>
+      </select>
+      <div class="row">
+        <label>緯度<input type="number" id="input-lat" min="-90" max="90" step="0.01"></label>
+        <label>経度<input type="number" id="input-lon" min="-180" max="180" step="0.01"></label>
+      </div>
+      <button type="button" id="btn-geo" aria-controls="zip-form" aria-expanded="false">📍 郵便番号から現在地を入力する</button>
+      <!-- 現在地ボタンを押すと出てくる郵便番号の入力欄 -->
+      <form id="zip-form" hidden>
+        <label for="input-zip">郵便番号</label>
+        <div class="zip-row">
+          <input type="text" id="input-zip" inputmode="numeric" autocomplete="postal-code" placeholder="例：100-0001" maxlength="8">
+          <button type="submit">設定</button>
+        </div>
+      </form>
+      <p class="note" id="geo-message"></p>
+    </section>
+
+    <section>
+      <h2>空の暗さ</h2>
+      <div class="segmented" id="mag-presets">
+        <button type="button" data-mag="3">都会</button>
+        <button type="button" data-mag="4.5">郊外</button>
+        <button type="button" data-mag="6">山奥</button>
+      </div>
+      <label class="slider">限界等級 <output id="out-mag"></output> 等
+        <input type="range" id="input-mag" min="1" max="6.5" step="0.1">
+      </label>
+    </section>
+
+    <section>
+      <h2>表示</h2>
+      <div class="checks">
+        <label><input type="checkbox" data-show="lines">星座線</label>
+        <label><input type="checkbox" data-show="conNames">星座名</label>
+        <label><input type="checkbox" data-show="starNames">星の名前</label>
+        <label><input type="checkbox" data-show="planets">太陽・月・惑星</label>
+        <label><input type="checkbox" data-show="milkyWay">天の川</label>
+        <label><input type="checkbox" data-show="atmosphere">空の色</label>
+        <label><input type="checkbox" data-show="ground">地面・方角</label>
+      </div>
+    </section>
+
+    <section>
+      <h2>向き</h2>
+      <div class="segmented" id="view-presets">
+        <button type="button" data-az="0">北</button>
+        <button type="button" data-az="90">東</button>
+        <button type="button" data-az="180">南</button>
+        <button type="button" data-az="270">西</button>
+        <button type="button" data-zenith>真上</button>
+      </div>
+      <p class="note">ドラッグで見回し、ホイール・ピンチで拡大縮小。星をクリックすると詳しい情報が出ます。</p>
+    </section>
+
+    <p class="credit">
+      星のデータ：Hipparcos 星表（<a href="https://github.com/ofrohn/d3-celestial" target="_blank" rel="noopener">d3-celestial</a> より）<br>
+      太陽・月・惑星の計算：<a href="https://github.com/cosinekitty/astronomy" target="_blank" rel="noopener">Astronomy Engine</a><br>
+      3D 表示：<a href="https://threejs.org/" target="_blank" rel="noopener">Three.js</a>
+    </p>
+  </aside>
+
+  <!-- 時間の操作 -->
+  <div id="timebar" role="group" aria-label="時間の操作">
+    <button type="button" data-step="-3600000" title="1時間もどす">−1時間</button>
+    <button type="button" id="btn-play" title="再生／停止（スペースキー）">❚❚</button>
+    <select id="input-speed" title="時間の進む速さ">
+      <option value="-3600">逆再生 1時間/秒</option>
+      <option value="-600">逆再生 10分/秒</option>
+      <option value="1" selected>実時間</option>
+      <option value="60">1分/秒</option>
+      <option value="600">10分/秒</option>
+      <option value="3600">1時間/秒</option>
+    </select>
+    <button type="button" data-step="3600000" title="1時間すすめる">＋1時間</button>
+    <button type="button" id="btn-now" title="現在の時刻にもどす">現在</button>
+  </div>
+
+  <!-- 星をクリックしたときの情報 -->
+  <div id="tooltip" hidden></div>
+
+  <!-- 太陽・月・惑星の位置計算ライブラリ（読み込めなくても星空は表示される） -->
+  <script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
+  <!-- 3D 表示のライブラリ Three.js。読み込めたら script.js に知らせる -->
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js';
+    window.THREE = THREE;
+    window.dispatchEvent(new Event('three-ready'));
+  </script>
+  <script src="script.js"></script>
+</body>
+</html>
