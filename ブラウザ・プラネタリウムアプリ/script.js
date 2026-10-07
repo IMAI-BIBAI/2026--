@@ -27,6 +27,8 @@ const state = {
   view: { az: 180, alt: 30, fov: 100 }, // 視線の方位角・高度と視野（度）
   limitMag: 5.0, // 見える星の限界等級
   speed: 1, // 時間の進む速さ（1 = 実時間、0 = 停止）
+  playSpeed: 1, // 再生ボタンを押したときの速さ（速さの選択欄の値）
+  selected: null, // クリックで選んだ天体 { kind: 'star', index } または { kind: 'body', id }
   show: {
     lines: true, // 星座線
     conNames: true, // 星座名
@@ -793,11 +795,101 @@ function formatDate(d) {
   return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+// 日付入力欄の形式（端末の時刻帯）
+function toInputValue(d) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+// 画面の文字は変わったときだけ書き換える（毎フレーム DOM を触らないように）
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function updateStatus() {
   const v = state.view;
-  document.getElementById('status-time').textContent = `${formatDate(state.date)}　${state.placeName}`;
-  document.getElementById('status-view').textContent =
-    `${directionName(v.az)}の空・高度 ${Math.round(v.alt)}°・視野 ${Math.round(v.fov)}°`;
+  setText(document.getElementById('status-time'), `${formatDate(state.date)}　${state.placeName}`);
+  setText(
+    document.getElementById('status-view'),
+    `${directionName(v.az)}の空・高度 ${Math.round(v.alt)}°・視野 ${Math.round(v.fov)}°`
+  );
+  const dateInput = document.getElementById('input-date');
+  if (document.activeElement !== dateInput) {
+    const value = toInputValue(state.date);
+    if (dateInput.value !== value) dateInput.value = value;
+  }
+  setText(document.getElementById('btn-play'), state.speed === 0 ? '▶' : '❚❚');
+}
+
+// --- クリックした天体の情報 ---
+function bvColorName(bv) {
+  if (bv < 0) return '青白';
+  if (bv < 0.3) return '白';
+  if (bv < 0.8) return '黄白〜黄';
+  if (bv < 1.4) return 'オレンジ';
+  return '赤';
+}
+
+function altAzText(e, n, u) {
+  const { alt, az } = vecToAltAz(e, n, u);
+  return `高度 ${alt.toFixed(1)}°・方位 ${az.toFixed(1)}°（${directionName(az)}）`;
+}
+
+function updateTooltip() {
+  const tip = document.getElementById('tooltip');
+  const sel = state.selected;
+  let vec = null, html = '';
+  if (sel && sel.kind === 'star') {
+    const i = sel.index;
+    vec = [stars.hor[i * 3], stars.hor[i * 3 + 1], stars.hor[i * 3 + 2]];
+    const name = STAR_NAMES[stars.hip[i]] || `HIP ${stars.hip[i]}`;
+    html = `<strong>${name}</strong><br>${stars.mag[i].toFixed(2)} 等・${bvColorName(STAR_DATA[i][3])}色の星<br>${altAzText(...vec)}`;
+  } else if (sel && sel.kind === 'body') {
+    const p = bodyPositions.find((b) => b.body.id === sel.id);
+    if (p) {
+      vec = [p.e, p.n, p.u];
+      const extra = p.body.id === 'Moon' ? `月齢の目安：輝いている部分 ${Math.round(p.phase * 100)}%` : `${p.mag.toFixed(1)} 等`;
+      html = `<strong>${p.body.name}</strong><br>${extra}<br>${altAzText(...vec)}`;
+    }
+  }
+  if (!vec || !project(vec[0], vec[1], vec[2]) || !onScreen(px, py, 0)) {
+    tip.hidden = true;
+    return;
+  }
+  if (tip.innerHTML !== html) tip.innerHTML = html;
+  tip.hidden = false;
+  // 画面からはみ出さない位置に置く
+  const x = Math.min(px + 14, proj.w - tip.offsetWidth - 8);
+  const y = py + 14 + tip.offsetHeight > proj.h - 70 ? py - tip.offsetHeight - 14 : py + 14;
+  tip.style.left = `${Math.max(8, x)}px`;
+  tip.style.top = `${Math.max(8, y)}px`;
+}
+
+// 画面上の点 (x, y) に一番近い星・惑星を探す
+function pickObject(x, y) {
+  let best = null, bestD = 14; // 14 ピクセル以内
+  const limit = effectiveLimitMag();
+  const hor = stars.hor;
+  for (let i = 0; i < stars.count && stars.mag[i] <= limit; i++) {
+    if (hor[i * 3 + 2] < 0) continue;
+    if (!project(hor[i * 3], hor[i * 3 + 1], hor[i * 3 + 2])) continue;
+    // 明るい星を少し選びやすく
+    const d = Math.hypot(px - x, py - y) - Math.max(0, 2 - stars.mag[i]);
+    if (d < bestD) {
+      bestD = d;
+      best = { kind: 'star', index: i };
+    }
+  }
+  if (state.show.planets) {
+    for (const p of bodyPositions) {
+      if (p.u < 0 || !project(p.e, p.n, p.u)) continue;
+      const d = Math.hypot(px - x, py - y) - 4;
+      if (d < bestD) {
+        bestD = d;
+        best = { kind: 'body', id: p.body.id };
+      }
+    }
+  }
+  return best;
 }
 
 // --- 描画のまとめ役 ---
@@ -828,6 +920,7 @@ function render() {
   ctx.globalAlpha = 1;
   if (state.show.starNames) drawStarNames();
   updateStatus();
+  updateTooltip();
 }
 
 // requestAnimationFrame で描画をまとめる（同じフレームに何度頼まれても 1 回だけ描く）
@@ -868,10 +961,12 @@ function setView(az, alt, fov) {
 function setupInput() {
   const pointers = new Map();
   let pinchDist = 0;
+  let down = null; // クリック判定用：押した位置
 
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    down = pointers.size === 1 ? { x: e.clientX, y: e.clientY } : null;
     canvas.classList.add('dragging');
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
@@ -899,6 +994,12 @@ function setupInput() {
   });
 
   const endPointer = (e) => {
+    // ほとんど動かさずに離したらクリック：近くの天体を選ぶ
+    if (e.type === 'pointerup' && down && pointers.size === 1 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) {
+      state.selected = pickObject(e.clientX, e.clientY);
+      requestRender();
+    }
+    down = null;
     pointers.delete(e.pointerId);
     if (pointers.size === 0) canvas.classList.remove('dragging');
     pinchDist = 0;
@@ -917,7 +1018,7 @@ function setupInput() {
   );
 
   window.addEventListener('keydown', (e) => {
-    if (e.target.closest && e.target.closest('input, select, textarea')) return;
+    if (e.target.closest && e.target.closest('input, select, textarea, button')) return;
     const v = state.view;
     const step = v.fov / 20;
     switch (e.key) {
@@ -927,12 +1028,190 @@ function setupInput() {
       case 'ArrowDown': setView(v.az, v.alt - step, v.fov); break;
       case '+': case ';': setView(v.az, v.alt, v.fov / 1.2); break;
       case '-': setView(v.az, v.alt, v.fov * 1.2); break;
+      case ' ': togglePlay(); break;
+      case 'Escape': state.selected = null; requestRender(); break;
       default: return;
     }
     e.preventDefault();
   });
 
   window.addEventListener('resize', resizeCanvas);
+}
+
+// --- 時間の操作 ---
+function setDate(d) {
+  state.date = d;
+  requestRender();
+}
+
+function setSpeed(speed) {
+  state.speed = speed;
+  lastFrameTime = 0; // 止まっていた時間の分だけ一気に進まないように
+  requestRender();
+}
+
+function togglePlay() {
+  setSpeed(state.speed === 0 ? state.playSpeed : 0);
+}
+
+// --- 設定の保存（次に開いたときも同じ場所・表示で始まる） ---
+const SETTINGS_KEY = 'browser-planetarium-settings';
+
+function saveSettings() {
+  const { lat, lon, placeName, limitMag, show, playSpeed } = state;
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ lat, lon, placeName, limitMag, show, playSpeed }));
+  } catch (e) {
+    // 保存できない環境（プライベートモードなど）では何もしない
+  }
+}
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (!s) return;
+    if (typeof s.lat === 'number' && typeof s.lon === 'number') {
+      state.lat = s.lat;
+      state.lon = s.lon;
+      state.placeName = String(s.placeName || '');
+    }
+    if (typeof s.limitMag === 'number') state.limitMag = clamp(s.limitMag, 1, 6.5);
+    if (s.show) Object.keys(state.show).forEach((k) => typeof s.show[k] === 'boolean' && (state.show[k] = s.show[k]));
+    if (typeof s.playSpeed === 'number') state.playSpeed = state.speed = s.playSpeed;
+  } catch (e) {
+    // 壊れた設定は無視する
+  }
+}
+
+// --- 設定パネル ---
+function setLocation(lat, lon, name) {
+  state.lat = clamp(lat, -90, 90);
+  state.lon = clamp(lon, -180, 180);
+  state.placeName = name;
+  syncPanel();
+  saveSettings();
+  requestRender();
+}
+
+function setLimitMag(mag) {
+  state.limitMag = clamp(mag, 1, 6.5);
+  syncPanel();
+  saveSettings();
+  requestRender();
+}
+
+// state の内容をパネルの表示に反映する
+function syncPanel() {
+  const $ = (id) => document.getElementById(id);
+  $('input-lat').value = state.lat.toFixed(4);
+  $('input-lon').value = state.lon.toFixed(4);
+  const placeSelect = $('input-place');
+  const match = [...placeSelect.options].find((o) => {
+    if (o.value === 'custom') return false;
+    const [la, lo] = o.value.split(',').map(Number);
+    return Math.abs(la - state.lat) < 1e-3 && Math.abs(lo - state.lon) < 1e-3;
+  });
+  placeSelect.value = match ? match.value : 'custom';
+  $('input-mag').value = state.limitMag;
+  $('out-mag').textContent = state.limitMag.toFixed(1);
+  document.querySelectorAll('#mag-presets button').forEach((b) => {
+    b.classList.toggle('active', Math.abs(parseFloat(b.dataset.mag) - state.limitMag) < 0.05);
+  });
+  document.querySelectorAll('[data-show]').forEach((c) => (c.checked = state.show[c.dataset.show]));
+  $('input-speed').value = String(state.playSpeed);
+}
+
+function setupPanel() {
+  const $ = (id) => document.getElementById(id);
+  const panel = $('panel'), toggle = $('panel-toggle');
+
+  const openPanel = (open) => {
+    panel.classList.toggle('open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+  };
+  toggle.addEventListener('click', () => openPanel(!panel.classList.contains('open')));
+  // 広い画面では最初から開いておく
+  openPanel(window.innerWidth > 1000);
+
+  // 日時
+  $('input-date').addEventListener('change', (e) => {
+    const d = new Date(e.target.value);
+    if (!isNaN(d)) setDate(d);
+  });
+  document.querySelectorAll('[data-step]').forEach((b) =>
+    b.addEventListener('click', () => setDate(new Date(state.date.getTime() + Number(b.dataset.step))))
+  );
+  $('btn-now').addEventListener('click', () => {
+    state.playSpeed = 1;
+    setDate(new Date());
+    setSpeed(1);
+    syncPanel();
+  });
+  $('btn-play').addEventListener('click', togglePlay);
+  $('input-speed').addEventListener('change', (e) => {
+    state.playSpeed = Number(e.target.value);
+    setSpeed(state.playSpeed);
+    saveSettings();
+  });
+
+  // 場所
+  $('input-place').addEventListener('change', (e) => {
+    const o = e.target.selectedOptions[0];
+    if (o.value === 'custom') {
+      $('input-lat').focus();
+      return;
+    }
+    const [lat, lon] = o.value.split(',').map(Number);
+    setLocation(lat, lon, o.textContent.replace(/（.*）/, ''));
+  });
+  const onLatLon = () => {
+    const lat = parseFloat($('input-lat').value), lon = parseFloat($('input-lon').value);
+    if (isNaN(lat) || isNaN(lon)) return;
+    setLocation(lat, lon, `${lat.toFixed(2)}°, ${lon.toFixed(2)}°`);
+  };
+  $('input-lat').addEventListener('change', onLatLon);
+  $('input-lon').addEventListener('change', onLatLon);
+  $('btn-geo').addEventListener('click', () => {
+    const msg = $('geo-message');
+    if (!navigator.geolocation) {
+      msg.textContent = 'このブラウザでは現在地を取得できません。';
+      return;
+    }
+    msg.textContent = '現在地を取得しています…';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        msg.textContent = '';
+        setLocation(pos.coords.latitude, pos.coords.longitude, '現在地');
+      },
+      () => (msg.textContent = '現在地を取得できませんでした。位置情報の許可を確認してください。'),
+      { timeout: 10000 }
+    );
+  });
+
+  // 空の暗さ
+  document.querySelectorAll('#mag-presets button').forEach((b) =>
+    b.addEventListener('click', () => setLimitMag(parseFloat(b.dataset.mag)))
+  );
+  $('input-mag').addEventListener('input', (e) => setLimitMag(parseFloat(e.target.value)));
+
+  // 表示の切り替え
+  document.querySelectorAll('[data-show]').forEach((c) =>
+    c.addEventListener('change', () => {
+      state.show[c.dataset.show] = c.checked;
+      saveSettings();
+      requestRender();
+    })
+  );
+
+  // 向き
+  document.querySelectorAll('#view-presets button').forEach((b) =>
+    b.addEventListener('click', () => {
+      if (b.hasAttribute('data-zenith')) setView(state.view.az, 90, 180);
+      else setView(Number(b.dataset.az), 30, Math.min(state.view.fov, 120));
+    })
+  );
+
+  syncPanel();
 }
 
 // ===== 6. 起動 =====
@@ -959,11 +1238,13 @@ function applyUrlParams() {
 }
 
 function main() {
+  loadSettings();
   applyUrlParams();
   prepareStars();
   prepareConstellations();
   prepareMilkyWay();
   setupInput();
+  setupPanel();
   resizeCanvas();
 }
 
