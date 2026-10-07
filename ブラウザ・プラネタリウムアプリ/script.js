@@ -8,7 +8,8 @@
  *   3. 投影（ステレオ投影）
  *   4. 描画
  *   5. 操作（ドラッグ・ズーム・キーボード）
- *   6. 起動
+ *   6. 起動（設定パネル・URL での指定を含む）
+ *   7. 自己テスト（index.html?test で実行）
  *   （末尾）星のデータ
  *
  * 星のデータ：d3-celestial（Olaf Frohn, BSD-3-Clause）のデータを変換して埋め込み。
@@ -233,8 +234,9 @@ function onScreen(x, y, margin) {
 
 // ===== 4. 描画 =====
 
-const canvas = document.getElementById('sky');
-const ctx = canvas.getContext('2d');
+// （Node.js でテストだけ動かすときは document が無いので null）
+const canvas = typeof document !== 'undefined' ? document.getElementById('sky') : null;
+const ctx = canvas ? canvas.getContext('2d') : null;
 let dpr = 1;
 
 // --- 星の下ごしらえ（起動時に 1 回） ---
@@ -243,8 +245,7 @@ const stars = {
   j2000: null, // J2000 単位ベクトル (Float32Array, xyz の並び)
   hor: null, // 地平座標（時刻・場所が変わったときだけ計算し直す）
   mag: null,
-  color: null, // 'rgb(...)' 文字列
-  colorIndex: null, // 光芒画像の番号
+  colorIndex: null, // 色の番号（BV_COLORS の何番目に近いか）
   hip: null,
 };
 
@@ -298,13 +299,11 @@ function prepareStars() {
   stars.mag = new Float32Array(n);
   stars.colorIndex = new Uint8Array(n);
   stars.hip = new Int32Array(n);
-  stars.color = new Array(n);
   BV_COLORS.forEach(([bv]) => glowSprites.push(makeGlowSprite(bvToRgb(bv).join(','))));
   STAR_DATA.forEach(([ra, dec, mag, bv, hip], i) => {
     stars.j2000.set(radecToVec(ra, dec), i * 3);
     stars.mag[i] = mag;
     stars.hip[i] = hip;
-    stars.color[i] = `rgb(${bvToRgb(bv).join(',')})`;
     let ci = 0;
     while (ci < BV_COLORS.length - 1 && bv > (BV_COLORS[ci][0] + BV_COLORS[ci + 1][0]) / 2) ci++;
     stars.colorIndex[i] = ci;
@@ -348,18 +347,44 @@ function prepareConstellations() {
 }
 
 // --- 天の川：球面上に並べた点（明るさの段階つき）を、ぼかした光の粒で描く ---
-const milkyWay = { count: 0, j2000: null, hor: null, level: null };
+// 細かい点（拡大したとき用）と、それを 4 つずつまとめた粗い点（広い視野用、描く数が 1/4 で軽い）の 2 組を持つ
+const MW_SPACING = 1.2; // データの点の間隔（度）
+const MW_LEVEL_ALPHA = [0, 0.05, 0.08, 0.11, 0.14, 0.18]; // 明るさの段階ごとの濃さ
+const milkyWay = { fine: null, coarse: null };
+
+function makePointSet(vecs, alphas, spacing) {
+  const n = alphas.length;
+  return { count: n, spacing, j2000: new Float32Array(vecs), hor: new Float32Array(n * 3), alpha: new Float32Array(alphas) };
+}
 
 function prepareMilkyWay() {
-  const n = MILKY_WAY_POINTS.length / 3;
-  milkyWay.count = n;
-  milkyWay.j2000 = new Float32Array(n * 3);
-  milkyWay.hor = new Float32Array(n * 3);
-  milkyWay.level = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    milkyWay.j2000.set(radecToVec(MILKY_WAY_POINTS[i * 3], MILKY_WAY_POINTS[i * 3 + 1]), i * 3);
-    milkyWay.level[i] = MILKY_WAY_POINTS[i * 3 + 2];
+  const fineVecs = [], fineAlphas = [];
+  const cells = new Map(); // 粗い格子のマス → [x, y, z の合計, 濃さの合計]
+  const S = MW_SPACING * 2;
+  for (let i = 0; i < MILKY_WAY_POINTS.length; i += 3) {
+    const ra = MILKY_WAY_POINTS[i], dec = MILKY_WAY_POINTS[i + 1];
+    const v = radecToVec(ra, dec), a = MW_LEVEL_ALPHA[MILKY_WAY_POINTS[i + 2]];
+    fineVecs.push(...v);
+    fineAlphas.push(a);
+    // 赤緯の帯ごとに、赤経方向のマスの数を変えてほぼ同じ面積に区切る
+    const band = Math.floor((dec + 90) / S);
+    const nRa = Math.max(1, Math.round((360 * Math.cos((band * S + S / 2 - 90) * DEG)) / S));
+    const key = band * 1000 + (Math.floor((ra / 360) * nRa) % nRa);
+    const c = cells.get(key) || [0, 0, 0, 0];
+    c[0] += v[0];
+    c[1] += v[1];
+    c[2] += v[2];
+    c[3] += a;
+    cells.set(key, c);
   }
+  const coarseVecs = [], coarseAlphas = [];
+  for (const [x, y, z, sum] of cells.values()) {
+    const len = Math.hypot(x, y, z);
+    coarseVecs.push(x / len, y / len, z / len);
+    coarseAlphas.push(sum / 4); // 1 マスに細かい点が 4 つ入る計算なので平均にする
+  }
+  milkyWay.fine = makePointSet(fineVecs, fineAlphas, MW_SPACING);
+  milkyWay.coarse = makePointSet(coarseVecs, coarseAlphas, S);
 }
 
 // --- 太陽・月・惑星（Astronomy Engine で計算） ---
@@ -411,7 +436,8 @@ function updateSkyPositions() {
   transformToHorizon(skyCache.matrix, stars.j2000, stars.hor);
   transformToHorizon(skyCache.matrix, constellations.lineJ2000, constellations.lineHor);
   transformToHorizon(skyCache.matrix, constellations.labelJ2000, constellations.labelHor);
-  transformToHorizon(skyCache.matrix, milkyWay.j2000, milkyWay.hor);
+  transformToHorizon(skyCache.matrix, milkyWay.fine.j2000, milkyWay.fine.hor);
+  transformToHorizon(skyCache.matrix, milkyWay.coarse.j2000, milkyWay.coarse.hor);
   updateBodies();
 }
 
@@ -513,7 +539,7 @@ function drawBackground() {
 }
 
 // 天の川は半分の解像度の別キャンバスに描いてキャッシュする（視点・時刻が同じなら描き直さない）
-const mwLayer = { canvas: document.createElement('canvas'), key: '', sprite: null };
+const mwLayer = { canvas: null, key: '', sprite: null };
 
 function makeMilkyWaySprite() {
   const size = 64;
@@ -529,17 +555,16 @@ function makeMilkyWaySprite() {
   return c;
 }
 
-const MW_LEVEL_ALPHA = [0, 0.05, 0.08, 0.11, 0.14, 0.18];
-
 function drawMilkyWay() {
   // 空が明るい・光害が強いと見えない
   const visibility = (1 - clamp(daylight() * 3, 0, 1)) * clamp((state.limitMag - 3.2) / 2.3, 0, 1);
   if (visibility <= 0.01) return;
   const q = 0.5; // 解像度の倍率
+  if (!mwLayer.canvas) mwLayer.canvas = document.createElement('canvas');
   const lc = mwLayer.canvas;
   const W = Math.ceil(proj.w * q), H = Math.ceil(proj.h * q);
   const v = state.view;
-  const key = `${skyCache.key}|${v.az}|${v.alt}|${v.fov}|${W}x${H}`;
+  const key = `${skyCache.key}|${v.az}|${v.alt}|${v.fov}|${W}x${H}|${isMoving()}`;
   if (key !== mwLayer.key) {
     mwLayer.key = key;
     if (lc.width !== W || lc.height !== H) {
@@ -550,16 +575,18 @@ function drawMilkyWay() {
     const g = lc.getContext('2d');
     g.clearRect(0, 0, W, H);
     g.globalCompositeOperation = 'lighter';
-    const hor = milkyWay.hor;
-    const baseSize = 1.2 * DEG * proj.scale * 2.6; // 点の間隔の約 2.6 倍の大きさでぼかす
-    for (let i = 0; i < milkyWay.count; i++) {
+    // 動かしている間・早送り中は粗い点で軽く描き、止まったら細かい点で描き直す
+    const set = isMoving() && v.fov > 40 ? milkyWay.coarse : milkyWay.fine;
+    const hor = set.hor;
+    const baseSize = set.spacing * DEG * proj.scale * 2.6; // 点の間隔の約 2.6 倍の大きさでぼかす
+    for (let i = 0; i < set.count; i++) {
       const u = hor[i * 3 + 2];
       if (u < -0.05) continue;
       if (!project(hor[i * 3], hor[i * 3 + 1], u)) continue;
       const size = baseSize * pk;
       if (!onScreen(px, py, size)) continue;
       // 地平線近くは大気で暗くなる
-      g.globalAlpha = MW_LEVEL_ALPHA[milkyWay.level[i]] * clamp(u * 4 + 0.15, 0, 1);
+      g.globalAlpha = Math.min(1, set.alpha[i] * clamp(u * 4 + 0.15, 0, 1));
       g.drawImage(mwLayer.sprite, (px - size / 2) * q, (py - size / 2) * q, size * q, size * q);
     }
     g.globalAlpha = 1;
@@ -570,10 +597,16 @@ function drawMilkyWay() {
   ctx.globalAlpha = 1;
 }
 
+// 星は「色 × 濃さ」の組ごとにまとめて 1 回で塗る（1 個ずつ塗るより何倍も速い）
+const STAR_ALPHA_STEPS = 6;
+const starBatches = BV_COLORS.map(() => Array.from({ length: STAR_ALPHA_STEPS }, () => []));
+
 function drawStars() {
   const limit = effectiveLimitMag();
   const zoomBoost = clamp(Math.pow(60 / state.view.fov, 0.25), 0.8, 1.8);
   const hor = stars.hor;
+  for (const byColor of starBatches) for (const batch of byColor) batch.length = 0;
+
   for (let i = 0; i < stars.count; i++) {
     const m = stars.mag[i];
     if (m > limit) break; // 明るい順に並んでいるので、ここから先は見えない
@@ -584,22 +617,34 @@ function drawStars() {
     const d = limit - m; // 限界等級までの余裕
     const r = (0.45 + 0.42 * Math.pow(d, 1.15)) * zoomBoost;
     const a = clamp(0.25 + d * 0.6, 0.25, 1);
+    const ci = stars.colorIndex[i];
     if (r > 1.8) {
-      // 明るい星は光芒を付ける
+      // 明るい星は光芒を付ける（数が少ないので 1 個ずつ）
       const s = r * 5;
       ctx.globalAlpha = a * 0.85;
-      ctx.drawImage(glowSprites[stars.colorIndex[i]], px - s / 2, py - s / 2, s, s);
+      ctx.drawImage(glowSprites[ci], px - s / 2, py - s / 2, s, s);
     }
-    ctx.globalAlpha = a;
-    ctx.fillStyle = stars.color[i];
-    if (r < 1) {
-      ctx.fillRect(px - r, py - r, r * 2, r * 2);
-    } else {
-      ctx.beginPath();
-      ctx.arc(px, py, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    starBatches[ci][Math.round(((a - 0.25) / 0.75) * (STAR_ALPHA_STEPS - 1))].push(px, py, r);
   }
+
+  starBatches.forEach((byColor, ci) => {
+    ctx.fillStyle = `rgb(${bvToRgb(BV_COLORS[ci][0]).join(',')})`;
+    byColor.forEach((batch, ai) => {
+      if (batch.length === 0) return;
+      ctx.globalAlpha = 0.25 + (0.75 * ai) / (STAR_ALPHA_STEPS - 1);
+      ctx.beginPath();
+      for (let k = 0; k < batch.length; k += 3) {
+        const x = batch[k], y = batch[k + 1], r = batch[k + 2];
+        if (r < 1) {
+          ctx.rect(x - r, y - r, r * 2, r * 2);
+        } else {
+          ctx.moveTo(x + r, y);
+          ctx.arc(x, y, r, 0, Math.PI * 2);
+        }
+      }
+      ctx.fill();
+    });
+  });
   ctx.globalAlpha = 1;
 }
 
@@ -810,7 +855,7 @@ function updateStatus() {
   setText(document.getElementById('status-time'), `${formatDate(state.date)}　${state.placeName}`);
   setText(
     document.getElementById('status-view'),
-    `${directionName(v.az)}の空・高度 ${Math.round(v.alt)}°・視野 ${Math.round(v.fov)}°`
+    `${v.alt >= 80 ? '真上' : directionName(v.az)}の空・高度 ${Math.round(v.alt)}°・視野 ${Math.round(v.fov)}°`
   );
   const dateInput = document.getElementById('input-date');
   if (document.activeElement !== dateInput) {
@@ -951,10 +996,21 @@ function frame(now) {
 
 // ===== 5. 操作 =====
 
+// 視点を動かしている最中か（重い描画を軽い方法に切り替えるのに使う）
+let lastViewChange = 0, settleTimer = 0;
+
+function isMoving() {
+  return performance.now() - lastViewChange < 200 || Math.abs(state.speed) >= 30;
+}
+
 function setView(az, alt, fov) {
   state.view.az = norm360(az);
   state.view.alt = clamp(alt, VIEW_LIMITS.minAlt, VIEW_LIMITS.maxAlt);
   state.view.fov = clamp(fov, VIEW_LIMITS.minFov, VIEW_LIMITS.maxFov);
+  lastViewChange = performance.now();
+  // 動きが止まったら、きれいな方法でもう一度描く
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(requestRender, 250);
   requestRender();
 }
 
@@ -1216,6 +1272,126 @@ function setupPanel() {
 
 // ===== 6. 起動 =====
 
+// ===== 7. 自己テスト（index.html?test で実行。結果は画面と開発者ツールのコンソールに出る） =====
+
+// Stellarium で確かめた値をここに書き足すと、そのずれも ±0.5° 以内か確認できる
+//   書き方：{ name: 'ベガ', hip: 91262, date: '2026-08-12T22:00:00+09:00', lat: 35.6895, lon: 139.6917, alt: 高度, az: 方位 }
+//   Stellarium 側：観測地と日時を同じにして、大気差ありのまま、星の情報欄の「方位/高度」を書き写す
+//   （Stellarium の方位は北 0°・東 90° で、このアプリと同じ）
+const STELLARIUM_REFERENCE = [];
+
+// 2 つの方向（高度・方位、度）のあいだの角度（度）
+function angularDistance(alt1, az1, alt2, az2) {
+  const a = altAzToVec(alt1, az1), b = altAzToVec(alt2, az2);
+  return Math.acos(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1)) / DEG;
+}
+
+// このアプリの計算方法で、ある星の高度・方位を求める
+function starAltAz(hip, date, lat, lon) {
+  const row = STAR_DATA.find((r) => r[4] === hip);
+  const out = new Float32Array(3);
+  transformToHorizon(horizonMatrix(date, lat, lon), new Float32Array(radecToVec(row[0], row[1])), out);
+  return { ...vecToAltAz(out[0], out[1], out[2]), ra: row[0], dec: row[1] };
+}
+
+function runSelfTest() {
+  const results = [];
+  const check = (name, diff, limit) => results.push({ name, diff, limit, ok: diff <= limit });
+
+  // 1. 恒星時：Meeus『Astronomical Algorithms』例 12.a / 12.b の答えと比べる
+  check('恒星時（Meeus 例12.a 1987/4/10 0h UT）', Math.abs(gmstDeg(2446895.5) - 197.693195), 0.001);
+  check('恒星時（Meeus 例12.b 1987/4/10 19:21 UT）', Math.abs(gmstDeg(2446896.30625) - 128.737873), 0.001);
+
+  // 2. 歳差：Meeus 例 21.b（ペルセウス座θ星、J2000 → 2028/11/13）。固有運動を加えたあとの座標から始める
+  const v = radecToVec(41.054063, 49.22775);
+  const P = precessionMatrix(2462088.69);
+  const w = [0, 1, 2].map((i) => P[i * 3] * v[0] + P[i * 3 + 1] * v[1] + P[i * 3 + 2] * v[2]);
+  const ra = norm360(Math.atan2(w[1], w[0]) / DEG), dec = Math.asin(w[2]) / DEG;
+  check('歳差（Meeus 例21.b）', angularDistance(dec, ra, 49.348483, 41.547214), 0.001);
+
+  // 3. 星の高度・方位を、精密な計算ライブラリ Astronomy Engine（章動・光行差込み）と比べる
+  //    いろいろな星・日時・場所で、地平線より上にあるものすべてを調べ、一番大きいずれを見る
+  if (hasAstronomy) {
+    const starList = [32349, 91262, 11767, 80763, 30438, 27989, 69673, 113368, 37279, 24436]; // シリウス・ベガ・北極星など
+    const dates = ['2000-01-01T12:00:00Z', '2026-01-15T12:00:00Z', '2026-08-12T13:00:00Z', '2026-10-07T10:30:00Z', '2040-03-01T18:30:00Z', '2050-06-21T00:00:00Z'];
+    const places = [[35.6895, 139.6917], [43.0618, 141.3545], [26.2124, 127.6809], [-33.8688, 151.2093], [51.4769, 0]];
+    let worst = 0, worstLow = 0, count = 0, lowCount = 0, worstCase = '';
+    for (const hip of starList) {
+      for (const iso of dates) {
+        for (const [lat, lon] of places) {
+          const date = new Date(iso);
+          const mine = starAltAz(hip, date, lat, lon);
+          Astronomy.DefineStar(Astronomy.Body.Star1, mine.ra / 15, mine.dec, 1000);
+          const obs = new Astronomy.Observer(lat, lon, 0);
+          const equ = Astronomy.Equator(Astronomy.Body.Star1, date, obs, true, true);
+          const ref = Astronomy.Horizon(date, obs, equ.ra, equ.dec, 'normal');
+          if (ref.altitude < 0) continue;
+          const d = angularDistance(mine.alt, mine.az, ref.altitude, ref.azimuth);
+          count++;
+          if (d > worst) {
+            worst = d;
+            worstCase = `HIP ${hip} ${iso} (${lat}, ${lon})`;
+          }
+          if (ref.altitude < 10) {
+            lowCount++;
+            worstLow = Math.max(worstLow, d);
+          }
+        }
+      }
+    }
+    check(`星の位置 vs Astronomy Engine（${count} 通り、最大は ${worstCase}）`, worst, 0.5);
+    check(`  うち地平線近く（高度 10° 未満、${lowCount} 通り）`, worstLow, 0.5);
+  } else {
+    results.push({ name: 'Astronomy Engine が読み込めないため、比較テストは省略', diff: NaN, limit: 0.5, ok: true });
+  }
+
+  // 4. Stellarium の値（登録されていれば）
+  for (const r of STELLARIUM_REFERENCE) {
+    const mine = starAltAz(r.hip, new Date(r.date), r.lat, r.lon);
+    check(`Stellarium：${r.name}（${r.date}）`, angularDistance(mine.alt, mine.az, r.alt, r.az), 0.5);
+  }
+  if (STELLARIUM_REFERENCE.length === 0) {
+    results.push({ name: 'Stellarium の値は未登録（STELLARIUM_REFERENCE に追加すると確認されます）', diff: NaN, limit: 0.5, ok: true });
+  }
+  return results;
+}
+
+// 描画にかかる時間（ミリ秒）を測る。60fps を保つには 1 フレーム 16ms 以内
+function measureRenderTime(times) {
+  const az0 = state.view.az;
+  const t0 = performance.now();
+  for (let i = 0; i < times; i++) {
+    state.view.az = norm360(az0 + i); // ドラッグ中と同じく、毎回視点を変えてキャッシュが効かない条件で
+    lastViewChange = performance.now();
+    render();
+  }
+  const ms = (performance.now() - t0) / times;
+  state.view.az = az0;
+  requestRender();
+  return ms;
+}
+
+function showTestReport() {
+  const results = runSelfTest();
+  const ms = measureRenderTime(30);
+  results.push({ name: `描画時間 1 フレーム平均 ${ms.toFixed(1)} ms`, diff: ms, limit: 16, ok: ms <= 16, unit: 'ms' });
+  console.table(results);
+  const box = document.createElement('div');
+  box.className = 'test-report';
+  const allOk = results.every((r) => r.ok);
+  box.innerHTML =
+    `<h2>${allOk ? '✅ すべて合格' : '❌ 不合格あり'}</h2>` +
+    results
+      .map((r) => {
+        const val = isNaN(r.diff) ? '' : `${r.unit === 'ms' ? '' : 'ずれ '}${r.diff < 0.01 && r.unit !== 'ms' ? r.diff.toExponential(1) : r.diff.toFixed(r.unit === 'ms' ? 1 : 3)}${r.unit || '°'}（基準 ${r.limit}${r.unit || '°'} 以内）`;
+        return `<div class="${r.ok ? 'ok' : 'ng'}">${r.ok ? '○' : '×'} ${r.name}<br><small>${val}</small></div>`;
+      })
+      .join('') +
+    '<button type="button">閉じる</button>';
+  box.querySelector('button').addEventListener('click', () => box.remove());
+  document.body.appendChild(box);
+}
+
 // URL で初期状態を指定できる（例：?date=2026-08-12T22:00&lat=35.7&lon=139.7&az=180&alt=40&fov=90&mag=6）
 function applyUrlParams() {
   const q = new URLSearchParams(location.search);
@@ -1245,6 +1421,10 @@ function main() {
   prepareMilkyWay();
   setupInput();
   setupPanel();
+  if (new URLSearchParams(location.search).has('test')) {
+    resizeCanvas();
+    showTestReport();
+  }
   resizeCanvas();
 }
 
@@ -2291,4 +2471,4 @@ const MILKY_WAY_POINTS = [
 ];
 
 // ===== 起動 =====
-main();
+if (typeof document !== 'undefined') main();

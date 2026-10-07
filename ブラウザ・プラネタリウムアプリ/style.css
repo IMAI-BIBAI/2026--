@@ -279,6 +279,49 @@ select option {
   color: #ffe3a8;
 }
 
+/* ===== 自己テストの結果（index.html?test） ===== */
+.test-report {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 50;
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  padding: 16px 20px;
+  background: rgba(8, 12, 26, 0.96);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  line-height: 1.5;
+}
+
+.test-report h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+}
+
+.test-report div {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.test-report .ok {
+  color: #b9f0c4;
+}
+
+.test-report .ng {
+  color: #ffb3a8;
+}
+
+.test-report small {
+  color: var(--text-dim);
+}
+
+.test-report button {
+  margin-top: 12px;
+}
+
 /* ===== スマートフォン ===== */
 @media (max-width: 700px) {
   #panel {
