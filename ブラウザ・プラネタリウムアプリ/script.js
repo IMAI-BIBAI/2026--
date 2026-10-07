@@ -863,6 +863,9 @@ function updateStatus() {
     if (dateInput.value !== value) dateInput.value = value;
   }
   setText(document.getElementById('btn-play'), state.speed === 0 ? '▶' : '❚❚');
+  // 左下のバー：ドラッグなどで視線が変わったときもバーの位置を合わせる
+  const heightInput = document.getElementById('input-height');
+  if (document.activeElement !== heightInput && Number(heightInput.value) !== -v.alt) heightInput.value = -v.alt;
 }
 
 // --- クリックした天体の情報 ---
@@ -1290,6 +1293,10 @@ function setupPanel() {
       msg.textContent = err.message;
     }
   });
+
+  // 左下のバー：星空全体を上げ下げする
+  //   バーを上げる → 視線を下げる → 星空が画面の上へ動く（値は「視線の高度 × -1」）
+  $('input-height').addEventListener('input', (e) => setView(state.view.az, -Number(e.target.value), state.view.fov));
 
   // 空の暗さ
   document.querySelectorAll('#mag-presets button').forEach((b) =>
