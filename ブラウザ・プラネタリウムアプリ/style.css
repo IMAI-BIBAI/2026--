@@ -305,6 +305,13 @@ select option {
   user-select: none;
 }
 
+#out-height {
+  min-width: 3em;
+  text-align: center;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
 #input-height {
   /* 縦向きのスライダー（上が最大） */
   writing-mode: vertical-lr;

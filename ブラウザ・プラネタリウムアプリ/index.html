@@ -116,11 +116,13 @@
     <button type="button" id="btn-now" title="現在の時刻にもどす">現在</button>
   </div>
 
-  <!-- 星空全体を上げ下げするバー（左下） -->
+  <!-- 地平線の高さを上げ下げするバー（左下）。星の位置は変わらない -->
   <div id="height-bar">
+    <span>地平線</span>
     <span aria-hidden="true">▲</span>
-    <input type="range" id="input-height" min="-90" max="20" step="0.5" aria-label="星空の高さ（上で星空が上がる）" title="星空を上げる・下げる">
+    <input type="range" id="input-height" min="-30" max="30" step="0.5" value="0" aria-label="地平線の高さ" title="地平線を上げる・下げる（ダブルクリックで 0° に戻す）">
     <span aria-hidden="true">▼</span>
+    <output id="out-height" for="input-height">0°</output>
   </div>
 
   <!-- 星をクリックしたときの情報 -->
