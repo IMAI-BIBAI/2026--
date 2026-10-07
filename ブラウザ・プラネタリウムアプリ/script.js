@@ -1156,6 +1156,41 @@ function setLimitMag(mag) {
   requestRender();
 }
 
+// 郵便番号 → 緯度・経度
+//   1. zipcloud（郵便番号検索 API）で住所を調べる
+//   2. 国土地理院の住所検索 API で、その住所の緯度・経度を調べる
+async function lookupPostalCode(zip) {
+  const getJson = async (url) => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error();
+    return res.json();
+  };
+  let addr;
+  try {
+    const data = await getJson(`https://zipcloud.ibsnet.co.jp/api/search?zipcode=${zip}`);
+    addr = data.results && data.results[0];
+  } catch (e) {
+    throw new Error('住所を調べられませんでした。インターネットにつながっているか確認してください。');
+  }
+  if (!addr) throw new Error('その郵便番号は見つかりませんでした。');
+
+  const full = `${addr.address1}${addr.address2}${addr.address3}`;
+  // 町名まででうまく見つからないときは、市区町村までで探し直す
+  for (const q of [full, `${addr.address1}${addr.address2}`]) {
+    let hits;
+    try {
+      hits = await getJson(`https://msearch.gsi.go.jp/address-search/AddressSearch?q=${encodeURIComponent(q)}`);
+    } catch (e) {
+      throw new Error('緯度・経度を調べられませんでした。インターネットにつながっているか確認してください。');
+    }
+    if (hits.length > 0) {
+      const [lon, lat] = hits[0].geometry.coordinates;
+      return { lat, lon, name: `${addr.address2}${addr.address3}`, address: `〒${zip.slice(0, 3)}-${zip.slice(3)} ${full}` };
+    }
+  }
+  throw new Error('住所は見つかりましたが、緯度・経度がわかりませんでした。');
+}
+
 // state の内容をパネルの表示に反映する
 function syncPanel() {
   const $ = (id) => document.getElementById(id);
@@ -1227,21 +1262,33 @@ function setupPanel() {
   };
   $('input-lat').addEventListener('change', onLatLon);
   $('input-lon').addEventListener('change', onLatLon);
+  // 現在地ボタン：郵便番号の入力欄を開く
   $('btn-geo').addEventListener('click', () => {
+    const form = $('zip-form');
+    form.hidden = !form.hidden;
+    $('btn-geo').setAttribute('aria-expanded', String(!form.hidden));
+    $('geo-message').textContent = '';
+    if (!form.hidden) $('input-zip').focus();
+  });
+  $('zip-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
     const msg = $('geo-message');
-    if (!navigator.geolocation) {
-      msg.textContent = 'このブラウザでは現在地を取得できません。';
+    // 全角数字も受け付け、ハイフンなどは取り除く
+    const zip = $('input-zip').value.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/\D/g, '');
+    if (zip.length !== 7) {
+      msg.textContent = '郵便番号は7桁の数字で入力してください。';
       return;
     }
-    msg.textContent = '現在地を取得しています…';
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        msg.textContent = '';
-        setLocation(pos.coords.latitude, pos.coords.longitude, '現在地');
-      },
-      () => (msg.textContent = '現在地を取得できませんでした。位置情報の許可を確認してください。'),
-      { timeout: 10000 }
-    );
+    msg.textContent = '場所を調べています…';
+    try {
+      const place = await lookupPostalCode(zip);
+      setLocation(place.lat, place.lon, place.name);
+      msg.textContent = `${place.address} に設定しました。`;
+      $('zip-form').hidden = true;
+      $('btn-geo').setAttribute('aria-expanded', 'false');
+    } catch (err) {
+      msg.textContent = err.message;
+    }
   });
 
   // 空の暗さ

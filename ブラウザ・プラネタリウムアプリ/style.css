@@ -167,6 +167,32 @@ select option {
   width: 100%;
 }
 
+#zip-form {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+#zip-form[hidden] {
+  display: none;
+}
+
+.zip-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+#input-zip {
+  flex: 1;
+  min-width: 0;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
 .note {
   margin: 6px 0 0;
   font-size: 12px;

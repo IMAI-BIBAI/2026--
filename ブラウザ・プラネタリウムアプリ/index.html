@@ -45,7 +45,15 @@
         <label>緯度<input type="number" id="input-lat" min="-90" max="90" step="0.01"></label>
         <label>経度<input type="number" id="input-lon" min="-180" max="180" step="0.01"></label>
       </div>
-      <button type="button" id="btn-geo">📍 現在地を使う</button>
+      <button type="button" id="btn-geo" aria-controls="zip-form" aria-expanded="false">📍 現在地を使う</button>
+      <!-- 現在地ボタンを押すと出てくる郵便番号の入力欄 -->
+      <form id="zip-form" hidden>
+        <label for="input-zip">郵便番号</label>
+        <div class="zip-row">
+          <input type="text" id="input-zip" inputmode="numeric" autocomplete="postal-code" placeholder="例：100-0001" maxlength="8">
+          <button type="submit">設定</button>
+        </div>
+      </form>
       <p class="note" id="geo-message"></p>
     </section>
 
