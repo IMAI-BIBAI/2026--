@@ -32,6 +32,9 @@ const state = {
     conNames: true, // 星座名
     starNames: true, // 星の名前
     ground: true, // 地面・地平線・方角
+    milkyWay: true, // 天の川
+    planets: true, // 太陽・月・惑星
+    atmosphere: true, // 時間帯に応じた空の色
   },
 };
 
@@ -139,6 +142,20 @@ function transformToHorizon(M, src, out) {
     out[i + 1] = n;
     out[i + 2] = u;
   }
+}
+
+// 太陽の簡易位置（その日の分点の赤経・赤緯、度）。精度 0.01° 程度
+//   Astronomy Engine が読み込めなかったときの空の色の計算に使う
+function approxSunRaDec(date) {
+  const n = julianDay(date) - 2451545.0;
+  const L = 280.46 + 0.9856474 * n;
+  const g = (357.528 + 0.9856003 * n) * DEG;
+  const lam = (L + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * DEG;
+  const eps = (23.439 - 0.0000004 * n) * DEG;
+  return {
+    ra: norm360(Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam)) / DEG),
+    dec: Math.asin(Math.sin(eps) * Math.sin(lam)) / DEG,
+  };
 }
 
 // 地平座標ベクトル → 高度・方位角（度、方位は北 0°・東 90°）
@@ -328,6 +345,59 @@ function prepareConstellations() {
   }
 }
 
+// --- 天の川：球面上に並べた点（明るさの段階つき）を、ぼかした光の粒で描く ---
+const milkyWay = { count: 0, j2000: null, hor: null, level: null };
+
+function prepareMilkyWay() {
+  const n = MILKY_WAY_POINTS.length / 3;
+  milkyWay.count = n;
+  milkyWay.j2000 = new Float32Array(n * 3);
+  milkyWay.hor = new Float32Array(n * 3);
+  milkyWay.level = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    milkyWay.j2000.set(radecToVec(MILKY_WAY_POINTS[i * 3], MILKY_WAY_POINTS[i * 3 + 1]), i * 3);
+    milkyWay.level[i] = MILKY_WAY_POINTS[i * 3 + 2];
+  }
+}
+
+// --- 太陽・月・惑星（Astronomy Engine で計算） ---
+const BODIES = [
+  { id: 'Sun', name: '太陽', color: '#fff3c4' },
+  { id: 'Moon', name: '月', color: '#f4f1e0' },
+  { id: 'Mercury', name: '水星', color: '#d8c8b0' },
+  { id: 'Venus', name: '金星', color: '#fff6dc' },
+  { id: 'Mars', name: '火星', color: '#ff9a6a' },
+  { id: 'Jupiter', name: '木星', color: '#f3dcb5' },
+  { id: 'Saturn', name: '土星', color: '#ecd59c' },
+  { id: 'Uranus', name: '天王星', color: '#b5e3e8' },
+  { id: 'Neptune', name: '海王星', color: '#9fb8ff' },
+];
+const hasAstronomy = typeof Astronomy !== 'undefined';
+// 計算結果：{ body, e, n, u, mag, phase }（e, n, u は大気差込みの地平座標）
+let bodyPositions = [];
+let sunAltitude = -90;
+
+function updateBodies() {
+  bodyPositions = [];
+  if (hasAstronomy) {
+    const observer = new Astronomy.Observer(state.lat, state.lon, 0);
+    for (const body of BODIES) {
+      const equ = Astronomy.Equator(body.id, state.date, observer, true, true);
+      const hor = Astronomy.Horizon(state.date, observer, equ.ra, equ.dec, 'normal');
+      const [e, n, u] = altAzToVec(hor.altitude, hor.azimuth);
+      const illum = Astronomy.Illumination(body.id, state.date);
+      bodyPositions.push({ body, e, n, u, mag: illum.mag, phase: illum.phase_fraction });
+      if (body.id === 'Sun') sunAltitude = hor.altitude;
+    }
+  } else {
+    // ライブラリが読めないときは太陽の高度だけ自前で計算（空の色に使う）
+    const sun = approxSunRaDec(state.date);
+    const v = new Float32Array(3);
+    transformToHorizon(skyCache.matrix, new Float32Array(radecToVec(sun.ra, sun.dec)), v);
+    sunAltitude = vecToAltAz(v[0], v[1], v[2]).alt;
+  }
+}
+
 // --- 時刻・場所が変わったときだけ地平座標を計算し直す ---
 const skyCache = { key: '', matrix: null };
 
@@ -339,17 +409,163 @@ function updateSkyPositions() {
   transformToHorizon(skyCache.matrix, stars.j2000, stars.hor);
   transformToHorizon(skyCache.matrix, constellations.lineJ2000, constellations.lineHor);
   transformToHorizon(skyCache.matrix, constellations.labelJ2000, constellations.labelHor);
+  transformToHorizon(skyCache.matrix, milkyWay.j2000, milkyWay.hor);
+  updateBodies();
+}
+
+// --- 空の明るさ ---
+// 太陽の高度に応じた [太陽高度, 天頂の色, 地平線の色]
+const SKY_COLORS = [
+  [-18, [2, 4, 10], [8, 12, 26]],
+  [-12, [5, 9, 26], [22, 30, 60]],
+  [-6, [16, 28, 68], [105, 78, 92]],
+  [-2, [38, 66, 126], [215, 140, 92]],
+  [3, [68, 126, 205], [190, 208, 232]],
+  [15, [48, 116, 214], [168, 202, 238]],
+];
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function skyColorsFor(sunAlt) {
+  const k = SKY_COLORS;
+  if (sunAlt <= k[0][0]) return [k[0][1], k[0][2]];
+  for (let i = 1; i < k.length; i++) {
+    if (sunAlt <= k[i][0]) {
+      const t = (sunAlt - k[i - 1][0]) / (k[i][0] - k[i - 1][0]);
+      return [1, 2].map((c) => k[i - 1][c].map((v, j) => lerp(v, k[i][c][j], t)));
+    }
+  }
+  return [k[k.length - 1][1], k[k.length - 1][2]];
+}
+
+// 0（夜）〜 1（昼）
+function daylight() {
+  if (!state.show.atmosphere) return 0;
+  return clamp((sunAltitude + 18) / 18, 0, 1);
+}
+
+// 空が明るいと暗い星は見えない。太陽高度から決まる「見える限界の等級」
+function skyLimitMag() {
+  if (!state.show.atmosphere) return 99;
+  const s = sunAltitude;
+  if (s <= -18) return 99;
+  if (s <= -12) return lerp(4, 7, (-12 - s) / 6);
+  if (s <= -6) return lerp(1.5, 4, (-6 - s) / 6);
+  if (s <= 0) return lerp(-1.5, 1.5, -s / 6);
+  return -1.5;
 }
 
 // ズームすると暗い星まで見えるようにする（双眼鏡で覗くイメージ）
 function effectiveLimitMag() {
   const zoom = Math.max(0, Math.log10(90 / state.view.fov));
-  return state.limitMag + zoom * 1.5;
+  return Math.min(state.limitMag, skyLimitMag()) + zoom * 1.5;
 }
 
+const rgbStr = (c, a = 1) => `rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${a})`;
+
+// 空の色：天頂から地平線へのグラデーション。光害が強いと地平線付近が明るくなる
 function drawBackground() {
-  ctx.fillStyle = '#02040a';
-  ctx.fillRect(0, 0, proj.w, proj.h);
+  const { w, h, cx, cy, scale: s } = proj;
+  let [zenith, horizon] = state.show.atmosphere ? skyColorsFor(sunAltitude) : [[2, 4, 10], [2, 4, 10]];
+  if (state.show.atmosphere) {
+    const pollution = clamp((6 - state.limitMag) / 3, 0, 1) * (1 - daylight());
+    horizon = horizon.map((v, i) => v + [38, 28, 14][i] * pollution);
+    zenith = zenith.map((v, i) => v + [6, 6, 8][i] * pollution);
+  }
+  const a = proj.rz, b = proj.uz, c = proj.fz;
+  let grad;
+  if (c > 0.05) {
+    // 天頂の点から地平線の円へ広がる円形グラデーション
+    const zk = 2 / (1 + c);
+    const zx = cx + zk * a * s, zy = cy - zk * b * s;
+    const hx = cx + ((2 * a) / c) * s, hy = cy - ((2 * b) / c) * s, hr = (2 / c) * s;
+    grad = ctx.createRadialGradient(zx, zy, 0, hx, hy, hr);
+  } else {
+    // 真横〜下向きのときは縦のグラデーション
+    const v = altAzToVec(0, state.view.az);
+    project(v[0], v[1], v[2]);
+    const hy = py;
+    project(0, 0, 1);
+    grad = ctx.createLinearGradient(0, py, 0, hy);
+  }
+  grad.addColorStop(0, rgbStr(zenith));
+  grad.addColorStop(0.65, rgbStr(zenith.map((v, i) => lerp(v, horizon[i], 0.35))));
+  grad.addColorStop(1, rgbStr(horizon));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // 朝焼け・夕焼け：太陽のまわりを暖かい色に
+  const sun = bodyPositions.find((p) => p.body.id === 'Sun');
+  if (state.show.atmosphere && sun && sunAltitude > -14 && project(sun.e, sun.n, sun.u)) {
+    const strength = sunAltitude > 0 ? clamp(1 - sunAltitude / 25, 0.25, 1) : clamp((sunAltitude + 14) / 14, 0, 1);
+    const r = s * 1.2;
+    const g2 = ctx.createRadialGradient(px, py, 0, px, py, r);
+    g2.addColorStop(0, `rgba(255, 190, 120, ${0.55 * strength})`);
+    g2.addColorStop(0.4, `rgba(240, 130, 80, ${0.18 * strength})`);
+    g2.addColorStop(1, 'rgba(240, 130, 80, 0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, w, h);
+  }
+}
+
+// 天の川は半分の解像度の別キャンバスに描いてキャッシュする（視点・時刻が同じなら描き直さない）
+const mwLayer = { canvas: document.createElement('canvas'), key: '', sprite: null };
+
+function makeMilkyWaySprite() {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0, 'rgba(205, 215, 255, 1)');
+  grad.addColorStop(0.5, 'rgba(195, 205, 250, 0.45)');
+  grad.addColorStop(1, 'rgba(190, 200, 250, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
+
+const MW_LEVEL_ALPHA = [0, 0.05, 0.08, 0.11, 0.14, 0.18];
+
+function drawMilkyWay() {
+  // 空が明るい・光害が強いと見えない
+  const visibility = (1 - clamp(daylight() * 3, 0, 1)) * clamp((state.limitMag - 3.2) / 2.3, 0, 1);
+  if (visibility <= 0.01) return;
+  const q = 0.5; // 解像度の倍率
+  const lc = mwLayer.canvas;
+  const W = Math.ceil(proj.w * q), H = Math.ceil(proj.h * q);
+  const v = state.view;
+  const key = `${skyCache.key}|${v.az}|${v.alt}|${v.fov}|${W}x${H}`;
+  if (key !== mwLayer.key) {
+    mwLayer.key = key;
+    if (lc.width !== W || lc.height !== H) {
+      lc.width = W;
+      lc.height = H;
+    }
+    if (!mwLayer.sprite) mwLayer.sprite = makeMilkyWaySprite();
+    const g = lc.getContext('2d');
+    g.clearRect(0, 0, W, H);
+    g.globalCompositeOperation = 'lighter';
+    const hor = milkyWay.hor;
+    const baseSize = 1.2 * DEG * proj.scale * 2.6; // 点の間隔の約 2.6 倍の大きさでぼかす
+    for (let i = 0; i < milkyWay.count; i++) {
+      const u = hor[i * 3 + 2];
+      if (u < -0.05) continue;
+      if (!project(hor[i * 3], hor[i * 3 + 1], u)) continue;
+      const size = baseSize * pk;
+      if (!onScreen(px, py, size)) continue;
+      // 地平線近くは大気で暗くなる
+      g.globalAlpha = MW_LEVEL_ALPHA[milkyWay.level[i]] * clamp(u * 4 + 0.15, 0, 1);
+      g.drawImage(mwLayer.sprite, (px - size / 2) * q, (py - size / 2) * q, size * q, size * q);
+    }
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+  }
+  ctx.globalAlpha = visibility;
+  ctx.drawImage(lc, 0, 0, proj.w, proj.h);
+  ctx.globalAlpha = 1;
 }
 
 function drawStars() {
@@ -446,6 +662,77 @@ function drawStarNames() {
   }
 }
 
+// 月の満ち欠け：太陽の方向を向いた側を照らす
+//   frac は輝いている割合（0 = 新月、1 = 満月）、angle は画面上で太陽のある向き
+function drawMoonDisk(x, y, r, frac, angle) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.fillStyle = 'rgba(45, 48, 60, 0.95)';
+  ctx.beginPath();
+  ctx.arc(0, 0, r, 0, Math.PI * 2);
+  ctx.fill();
+  const k = 1 - 2 * frac; // 明暗の境目（楕円）の横幅。正なら三日月、負なら半月より太い
+  ctx.fillStyle = '#f4f1e0';
+  ctx.beginPath();
+  ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2);
+  ctx.ellipse(0, 0, Math.abs(k) * r, r, 0, Math.PI / 2, -Math.PI / 2, k > 0);
+  ctx.fill();
+  ctx.restore();
+}
+
+// 地平座標ベクトル a から b へ向かう向きの、画面上の角度
+function screenAngleToward(a, b) {
+  if (!project(a[0], a[1], a[2])) return 0;
+  const x0 = px, y0 = py;
+  const t = 0.01;
+  project(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
+  return Math.atan2(py - y0, px - x0);
+}
+
+function drawBodies() {
+  const limit = effectiveLimitMag();
+  const degPx = DEG * proj.scale; // 画面中央での 1° のピクセル数
+  const sun = bodyPositions.find((p) => p.body.id === 'Sun');
+  ctx.font = '13px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  for (const p of bodyPositions) {
+    const id = p.body.id;
+    if (p.u < -0.01) continue;
+    // 天王星・海王星は暗いので、空の条件で見えるときだけ
+    if (id !== 'Sun' && id !== 'Moon' && p.mag > limit) continue;
+    if (!project(p.e, p.n, p.u) || !onScreen(px, py, 50)) continue;
+    const x = px, y = py;
+    let r;
+    if (id === 'Sun') {
+      r = Math.max(7, 0.27 * degPx * pk);
+      const glow = ctx.createRadialGradient(x, y, 0, x, y, r * 6);
+      glow.addColorStop(0, 'rgba(255, 245, 210, 0.9)');
+      glow.addColorStop(0.2, 'rgba(255, 230, 160, 0.35)');
+      glow.addColorStop(1, 'rgba(255, 230, 160, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(x - r * 6, y - r * 6, r * 12, r * 12);
+      ctx.fillStyle = p.body.color;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (id === 'Moon') {
+      r = Math.max(7, 0.26 * degPx * pk);
+      const angle = sun ? screenAngleToward([p.e, p.n, p.u], [sun.e, sun.n, sun.u]) : 0;
+      drawMoonDisk(x, y, r, p.phase, angle);
+    } else {
+      r = clamp(2.2 + (1 - p.mag) * 0.55, 1.6, 4.5);
+      ctx.fillStyle = p.body.color;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    drawLabel(p.body.name, x + r + 5, y - r * 0.6, 'rgba(255, 210, 150, 0.95)');
+  }
+}
+
 // 地平線は画面上で円になる（ステレオ投影の性質）。その中心と半径を求める
 //   天頂方向を視線座標で表した (a, b, c) から、中心 (2a/c, 2b/c)・半径 2/|c|
 function drawGround() {
@@ -461,7 +748,8 @@ function drawGround() {
     ctx.moveTo(hx + hr, hy);
     ctx.arc(hx, hy, hr, 0, Math.PI * 2);
   }
-  ctx.fillStyle = '#0b0f0d';
+  const day = daylight();
+  ctx.fillStyle = rgbStr([lerp(11, 46, day), lerp(15, 58, day), lerp(13, 44, day)]);
   ctx.fill('evenodd');
 
   // 地平線
@@ -527,10 +815,17 @@ function render() {
   updateProjection(w, h);
   updateSkyPositions();
   drawBackground();
+  if (state.show.milkyWay) drawMilkyWay();
+  const guideAlpha = 1 - 0.55 * daylight(); // 昼間は星座線・星座名を薄く
+  ctx.globalAlpha = guideAlpha;
   if (state.show.lines) drawConstellationLines();
+  ctx.globalAlpha = 1;
   drawStars();
+  if (state.show.planets) drawBodies();
   if (state.show.ground) drawGround();
+  ctx.globalAlpha = guideAlpha;
   if (state.show.conNames) drawConstellationNames();
+  ctx.globalAlpha = 1;
   if (state.show.starNames) drawStarNames();
   updateStatus();
 }
@@ -642,9 +937,32 @@ function setupInput() {
 
 // ===== 6. 起動 =====
 
+// URL で初期状態を指定できる（例：?date=2026-08-12T22:00&lat=35.7&lon=139.7&az=180&alt=40&fov=90&mag=6）
+function applyUrlParams() {
+  const q = new URLSearchParams(location.search);
+  const num = (k) => (q.has(k) && !isNaN(parseFloat(q.get(k))) ? parseFloat(q.get(k)) : null);
+  if (q.has('date')) {
+    const d = new Date(q.get('date'));
+    if (!isNaN(d)) {
+      state.date = d;
+      state.speed = 0;
+    }
+  }
+  if (num('lat') !== null && num('lon') !== null) {
+    state.lat = clamp(num('lat'), -90, 90);
+    state.lon = clamp(num('lon'), -180, 180);
+    state.placeName = q.get('place') || `${state.lat.toFixed(2)}°, ${state.lon.toFixed(2)}°`;
+  }
+  const v = state.view;
+  setView(num('az') ?? v.az, num('alt') ?? v.alt, num('fov') ?? v.fov);
+  if (num('mag') !== null) state.limitMag = clamp(num('mag'), 1, 6.5);
+}
+
 function main() {
+  applyUrlParams();
   prepareStars();
   prepareConstellations();
+  prepareMilkyWay();
   setupInput();
   resizeCanvas();
 }
