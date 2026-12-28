@@ -1102,7 +1102,7 @@ function setupInput() {
 
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl＋「-」などブラウザの操作はじゃましない
-    if (e.target.closest && e.target.closest('input, select, textarea, button')) return;
+    if (e.target.closest && e.target.closest('input, select, textarea, button, dialog')) return;
     const v = state.view;
     const step = v.fov / 20;
     switch (e.key) {
@@ -1461,6 +1461,34 @@ function setupPanel() {
   syncPanel();
 }
 
+// --- ページを開いたときの説明 ---
+const GUIDE_KEY = 'browser-planetarium-hide-guide'; // 「次から表示しない」を選んだか（Canvas 版と WebGL 版で共通）
+
+function setupGuide(showNow) {
+  const guide = document.getElementById('guide');
+  const hide = document.getElementById('guide-hide');
+  try {
+    hide.checked = localStorage.getItem(GUIDE_KEY) === '1';
+  } catch (e) {
+    // 読み出せない環境では毎回表示する
+  }
+  document.getElementById('btn-guide').addEventListener('click', () => guide.showModal());
+  document.getElementById('btn-guide-close').addEventListener('click', () => guide.close());
+  // 説明の外側を押しても閉じる
+  guide.addEventListener('click', (e) => {
+    if (e.target === guide) guide.close();
+  });
+  hide.addEventListener('change', () => {
+    try {
+      if (hide.checked) localStorage.setItem(GUIDE_KEY, '1');
+      else localStorage.removeItem(GUIDE_KEY);
+    } catch (e) {
+      // 保存できない環境では何もしない
+    }
+  });
+  if (showNow && !hide.checked) guide.showModal();
+}
+
 // ===== 6. 起動 =====
 
 // ===== 7. 自己テスト（index.html?test で実行。結果は画面と開発者ツールのコンソールに出る） =====
@@ -1622,6 +1650,9 @@ function applyUrlParams() {
 
 function main() {
   loadSettings();
+  // 描画方式を切り替えたときと自己テストのときは、説明を自動では出さない
+  const params = new URLSearchParams(location.search);
+  const showGuide = !params.has('switch') && !params.has('test');
   applyUrlParams();
   prepareStars();
   prepareConstellations();
@@ -1633,6 +1664,7 @@ function main() {
     showTestReport();
   }
   resizeCanvas();
+  setupGuide(showGuide);
 }
 
 // （起動は、ファイル末尾の星データを読み込んだあとに行う）

@@ -18,6 +18,9 @@
     <div id="status-view"></div>
   </header>
 
+  <!-- 使い方の説明を開くボタン -->
+  <button id="btn-guide" type="button" title="このページの説明と使い方" aria-label="このページの説明と使い方">？</button>
+
   <!-- 設定パネルの開閉ボタン -->
   <button id="panel-toggle" type="button" aria-controls="panel" aria-expanded="false">☰ 設定</button>
 
@@ -136,6 +139,36 @@
 
   <!-- 描画方式のボタンの説明（パネルの外にはみ出して出すので、パネルの中には置かない） -->
   <div id="renderer-hint" role="tooltip" hidden></div>
+
+  <!-- ページを開いたときに出す説明 -->
+  <dialog id="guide" aria-labelledby="guide-title">
+    <div class="guide-box">
+      <div class="guide-body">
+        <h1 id="guide-title">ブラウザ・プラネタリウム</h1>
+        <p>日時と場所を選ぶと、そのとき見える星空を画面に映すプラネタリウムです。約 5,000 個の星と星座、天の川、太陽・月・惑星を、実際の観測データと計算をもとに表示します。昔や未来の星空、海外の星空も見られます。</p>
+        <h2>使い方</h2>
+        <dl>
+          <dt>見回す</dt>
+          <dd>画面をドラッグ（スマホは指でなぞる）</dd>
+          <dt>拡大・縮小</dt>
+          <dd>マウスのホイール（スマホは 2 本の指を広げる・つまむ）</dd>
+          <dt>星を調べる</dt>
+          <dd>星や月、惑星を押すと、名前や明るさ、見える方角が出ます</dd>
+          <dt>時間を動かす</dt>
+          <dd>画面の下のバーで、1 時間ずつ動かす・止める・早送りや逆再生にする。「現在」で今の時刻に戻ります。昼間は空が明るくて星が見えないので、夜まで進めてみてください</dd>
+          <dt>日時や場所を変える</dt>
+          <dd>右上の「☰ 設定」を押す。空の暗さや、星座線・星座名を出すかどうかも選べます</dd>
+          <dt class="guide-keys">キーボード</dt>
+          <dd class="guide-keys">矢印キーで見回す、＋／−で拡大・縮小、スペースで停止・再生</dd>
+        </dl>
+        <p class="note">この説明は、右上の「？」でいつでも見られます。</p>
+      </div>
+      <div class="guide-foot">
+        <label><input type="checkbox" id="guide-hide">次から表示しない</label>
+        <button type="button" id="btn-guide-close" autofocus>星空を見る</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- 星をクリックしたときの情報 -->
   <div id="tooltip" hidden></div>
