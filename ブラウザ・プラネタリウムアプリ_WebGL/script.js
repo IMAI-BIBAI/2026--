@@ -1239,6 +1239,52 @@ function loadSettings() {
   }
 }
 
+// --- 描画方式の切り替え（もう一方のアプリを、今の日時・場所・向き・表示のまま開く） ---
+const OTHER_VERSION_URL = '../ブラウザ・プラネタリウムアプリ/index.html';
+
+function switchRenderer() {
+  const { az, alt, fov } = state.view;
+  const q = new URLSearchParams({
+    switch: '1',
+    date: state.date.toISOString(),
+    lat: state.lat,
+    lon: state.lon,
+    place: state.placeName,
+    az,
+    alt,
+    fov,
+    mag: state.limitMag,
+    speed: state.speed,
+    play: state.playSpeed,
+    show: Object.keys(state.show).filter((k) => state.show[k]).join(','),
+  });
+  location.href = `${OTHER_VERSION_URL}?${q}`;
+}
+
+// カーソルを合わせた描画方式の説明を、パネルの左（狭い画面ではボタンの下）に出す
+function setupRendererHints() {
+  const hint = document.getElementById('renderer-hint');
+  document.querySelectorAll('#renderer-switch button').forEach((b) => {
+    const show = () => {
+      hint.innerHTML = '';
+      const title = document.createElement('strong');
+      title.textContent = b.dataset.hintTitle;
+      hint.append(title, document.createElement('br'), b.dataset.hint);
+      hint.hidden = false;
+      const panelLeft = document.getElementById('panel').getBoundingClientRect().left;
+      const rect = b.getBoundingClientRect();
+      const fitsBeside = panelLeft >= hint.offsetWidth + 16;
+      hint.style.left = `${fitsBeside ? panelLeft - hint.offsetWidth - 8 : Math.max(8, window.innerWidth - hint.offsetWidth - 8)}px`;
+      hint.style.top = `${fitsBeside ? rect.top : rect.bottom + 6}px`;
+    };
+    const hide = () => (hint.hidden = true);
+    b.addEventListener('mouseenter', show);
+    b.addEventListener('mouseleave', hide);
+    b.addEventListener('focus', show);
+    b.addEventListener('blur', hide);
+  });
+}
+
 // --- 設定パネル ---
 function setLocation(lat, lon, name) {
   state.lat = clamp(lat, -90, 90);
@@ -1323,6 +1369,10 @@ function setupPanel() {
   toggle.addEventListener('click', () => openPanel(!panel.classList.contains('open')));
   // 広い画面では最初から開いておく
   openPanel(window.innerWidth > 1000);
+
+  // 描画方式
+  $('btn-switch-renderer').addEventListener('click', switchRenderer);
+  setupRendererHints();
 
   // 日時
   $('input-date').addEventListener('change', (e) => {
@@ -1635,6 +1685,22 @@ function applyUrlParams() {
   const v = state.view;
   setView(num('az') ?? v.az, num('alt') ?? v.alt, num('fov') ?? v.fov);
   if (num('mag') !== null) state.limitMag = clamp(num('mag'), 1, 6.5);
+  // ここから下は描画方式の切り替えで渡される値
+  if (num('play') !== null) state.playSpeed = num('play');
+  if (num('speed') !== null) state.speed = num('speed');
+  if (q.has('show')) {
+    const on = q.get('show').split(',');
+    Object.keys(state.show).forEach((k) => (state.show[k] = on.includes(k)));
+  }
+  if (q.has('switch')) {
+    saveSettings();
+    // 再読み込みしたときに切り替え時の値へ戻らないよう、URL から取り除く
+    try {
+      history.replaceState(null, '', location.pathname);
+    } catch (e) {
+      // 取り除けない環境ではそのままにする
+    }
+  }
 }
 
 // ===== 7. 起動 =====
@@ -1642,6 +1708,11 @@ function applyUrlParams() {
 function showFatal(message) {
   document.getElementById('status-time').textContent = message;
   document.getElementById('status-view').textContent = '';
+  // 設定パネルは動かないので、ここから Canvas 版へ移れるようにする
+  const link = document.createElement('a');
+  link.href = OTHER_VERSION_URL;
+  link.textContent = ' Canvas 版を開く';
+  document.getElementById('status-time').appendChild(link);
 }
 
 function main() {

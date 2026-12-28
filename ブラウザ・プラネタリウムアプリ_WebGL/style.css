@@ -38,6 +38,12 @@ body {
   cursor: grabbing;
 }
 
+/* WebGL が動かないときに出す Canvas 版へのリンク */
+#status a {
+  color: var(--accent);
+  pointer-events: auto;
+}
+
 /* 文字を重ねるキャンバス：クリックは下の星空に通す */
 #labels {
   position: fixed;
@@ -312,6 +318,24 @@ select option {
 #tooltip strong {
   font-size: 15px;
   color: #ffe3a8;
+}
+
+/* 描画方式のボタンの説明 */
+#renderer-hint {
+  position: fixed;
+  z-index: 30;
+  width: min(280px, calc(100vw - 16px));
+  padding: 10px 12px;
+  background: rgba(8, 12, 26, 0.96);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  pointer-events: none;
+}
+
+#renderer-hint strong {
+  color: var(--accent);
 }
 
 /* ===== 自己テストの結果（index.html?test） ===== */

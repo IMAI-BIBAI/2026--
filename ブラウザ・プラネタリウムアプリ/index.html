@@ -22,6 +22,15 @@
   <!-- 設定パネル -->
   <aside id="panel" aria-label="設定">
     <section>
+      <h2>描画方式</h2>
+      <div class="segmented" id="renderer-switch">
+        <button type="button" class="active" aria-current="true" data-hint-title="Canvas：ステレオ投影" data-hint="空のドームを平面に写す方法です。WebGL より広く、全天を一度に見渡せます。形のゆがみが少なく、星空はインターネットがなくても表示できます。">Canvas</button>
+        <button type="button" id="btn-switch-renderer" data-hint-title="WebGL：透視投影（3D カメラ）" data-hint="観測者を囲む球の内側を 3D カメラで見る方法です。GPU で描くので Canvas より動きが軽く、月の満ち欠けは 3D の球に光を当てて表します。視野は 100° までで、広げるほど画面の端が引き伸ばされます。表示にはインターネット接続が必要です。">WebGL</button>
+      </div>
+      <p class="note">Canvas は全天を一度に見渡せます。WebGL は 3D カメラの見え方で、視野は 100° までです。</p>
+    </section>
+
+    <section>
       <h2>日時</h2>
       <input type="datetime-local" id="input-date" step="60">
     </section>
@@ -115,6 +124,9 @@
     <button type="button" data-step="3600000" title="1時間すすめる">＋1時間</button>
     <button type="button" id="btn-now" title="現在の時刻にもどす">現在</button>
   </div>
+
+  <!-- 描画方式のボタンの説明（パネルの外にはみ出して出すので、パネルの中には置かない） -->
+  <div id="renderer-hint" role="tooltip" hidden></div>
 
   <!-- 星をクリックしたときの情報 -->
   <div id="tooltip" hidden></div>
