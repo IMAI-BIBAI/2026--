@@ -301,6 +301,60 @@ select option {
   min-width: 44px;
 }
 
+/* 速さのメニュー（上向きに開く） */
+.speed-picker {
+  position: relative;
+  display: flex;
+  min-width: 11em; /* 選んだ速さの文字数で幅が変わらないように */
+}
+
+#btn-speed {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+#btn-speed::after {
+  content: "▴";
+  margin-left: 8px;
+  color: var(--text-dim);
+}
+
+#speed-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  min-width: 100%;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: rgba(8, 12, 26, 0.96);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+}
+
+#speed-menu[hidden] {
+  display: none;
+}
+
+#speed-menu li {
+  padding: 7px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+#speed-menu li:hover,
+#speed-menu li.focused {
+  background: rgba(60, 82, 136, 0.85);
+}
+
+#speed-menu li[aria-selected="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* ===== 星の情報 ===== */
 #tooltip {
   position: fixed;
@@ -401,13 +455,12 @@ select option {
     gap: 4px;
   }
 
-  #timebar button,
-  #timebar select {
+  #timebar button {
     padding: 6px 6px;
     font-size: 13px;
   }
 
-  #timebar select {
+  #timebar .speed-picker {
     min-width: 0;
     flex: 1;
   }

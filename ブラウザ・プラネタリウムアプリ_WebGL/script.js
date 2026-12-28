@@ -346,12 +346,19 @@ function prepareConstellations() {
     uniforms: { uM: sharedM, uOpacity: { value: 0.45 } },
     vertexShader: /* glsl */ `
       ${GLSL_COMMON}
+      varying float vUp;
       void main() {
-        gl_Position = projectionMatrix * viewMatrix * vec4(enuToWorld(applyRefraction(uM * position)), 1.0);
+        vec3 enu = applyRefraction(uM * position);
+        vUp = enu.z;
+        gl_Position = projectionMatrix * viewMatrix * vec4(enuToWorld(enu), 1.0);
       }`,
     fragmentShader: /* glsl */ `
       uniform float uOpacity;
-      void main() { gl_FragColor = vec4(0.43, 0.59, 0.9, uOpacity); }`,
+      varying float vUp;
+      void main() {
+        if (vUp < 0.0) discard; // 地平線より下は描かない
+        gl_FragColor = vec4(0.43, 0.59, 0.9, uOpacity);
+      }`,
     transparent: true,
     depthTest: false,
     depthWrite: false,
@@ -749,7 +756,7 @@ function formatDate(d) {
 
 // 日付入力欄の形式（端末の時刻帯）
 function toInputValue(d) {
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return `${String(d.getFullYear()).padStart(4, '0')}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 // 画面の文字は変わったときだけ書き換える（毎フレーム DOM を触らないように）
@@ -1007,15 +1014,16 @@ function updateTooltip() {
     vec = starHor(i);
     const name = STAR_NAMES[stars.hip[i]] || `HIP ${stars.hip[i]}`;
     html = `<strong>${name}</strong><br>${stars.mag[i].toFixed(2)} 等・${bvColorName(STAR_DATA[i][3])}色の星<br>${altAzText(...vec)}`;
-  } else if (sel && sel.kind === 'body') {
+  } else if (sel && sel.kind === 'body' && state.show.planets) {
     const p = bodyPositions.find((b) => b.body.id === sel.id);
     if (p) {
       vec = [p.e, p.n, p.u];
-      const extra = p.body.id === 'Moon' ? `月齢の目安：輝いている部分 ${Math.round(p.phase * 100)}%` : `${p.mag.toFixed(1)} 等`;
+      const extra = p.body.id === 'Moon' ? `輝いている部分 ${Math.round(p.phase * 100)}%` : `${p.mag.toFixed(1)} 等`;
       html = `<strong>${p.body.name}</strong><br>${extra}<br>${altAzText(...vec)}`;
     }
   }
-  if (!vec || !toScreen(vec[0], vec[1], vec[2]) || !onScreen(sx, sy, 0)) {
+  // 地平線の下に沈んだ天体は描いていないので、情報も出さない
+  if (!vec || vec[2] < -0.01 || !toScreen(vec[0], vec[1], vec[2]) || !onScreen(sx, sy, 0)) {
     tip.hidden = true;
     return;
   }
@@ -1046,11 +1054,13 @@ function pickObject(x, y) {
   }
   if (state.show.planets) {
     for (const p of bodyPositions) {
+      const id = p.body.id;
+      if (id !== 'Sun' && id !== 'Moon' && p.mag > limit) continue; // 暗くて描いていない惑星
       if (p.u < 0 || !toScreen(p.e, p.n, p.u)) continue;
       const d = Math.hypot(sx - x, sy - y) - 4;
       if (d < bestD) {
         bestD = d;
-        best = { kind: 'body', id: p.body.id };
+        best = { kind: 'body', id };
       }
     }
   }
@@ -1080,7 +1090,7 @@ function render() {
 }
 
 // requestAnimationFrame で描画をまとめる（同じフレームに何度頼まれても 1 回だけ描く）
-let rafId = 0, lastFrameTime = 0, tickTimer = 0;
+let rafId = 0, lastFrameTime = 0, lastClockTime = 0, tickTimer = 0;
 
 function requestRender() {
   if (!rafId) rafId = requestAnimationFrame(frame);
@@ -1088,8 +1098,15 @@ function requestRender() {
 
 function frame(now) {
   rafId = 0;
-  const dt = lastFrameTime ? Math.min(now - lastFrameTime, 1000 * 60) : 0;
+  const clock = Date.now();
+  let dt = 0;
+  if (lastFrameTime) {
+    // 実時間のときは、別のタブを見ていた間やスリープ中の分も端末の時計どおりに進める
+    // 早送り中は、戻ってきたときに一気に飛ばないよう 1 分までにする
+    dt = state.speed === 1 ? clock - lastClockTime : Math.min(now - lastFrameTime, 1000 * 60);
+  }
   lastFrameTime = now;
+  lastClockTime = clock;
   if (state.speed !== 0) state.date = new Date(state.date.getTime() + dt * state.speed);
   render();
   if (state.speed !== 0) {
@@ -1174,6 +1191,7 @@ function setupInput() {
   );
 
   window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl＋「-」などブラウザの操作はじゃましない
     if (e.target.closest && e.target.closest('input, select, textarea, button')) return;
     const v = state.view;
     const step = v.fov / 20;
@@ -1210,13 +1228,13 @@ function togglePlay() {
   setSpeed(state.speed === 0 ? state.playSpeed : 0);
 }
 
-// --- 設定の保存（次に開いたときも同じ場所・表示で始まる） ---
+// --- 設定の保存（次に開いたときも同じ場所・表示で始まる。時間の速さは保存せず、いつも実時間で始める） ---
 const SETTINGS_KEY = 'browser-planetarium-webgl-settings'; // Canvas 版とは別に保存
 
 function saveSettings() {
-  const { lat, lon, placeName, limitMag, show, playSpeed } = state;
+  const { lat, lon, placeName, limitMag, show } = state;
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ lat, lon, placeName, limitMag, show, playSpeed }));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ lat, lon, placeName, limitMag, show }));
   } catch (e) {
     // 保存できない環境（プライベートモードなど）では何もしない
   }
@@ -1233,7 +1251,6 @@ function loadSettings() {
     }
     if (typeof s.limitMag === 'number') state.limitMag = clamp(s.limitMag, 1, 6.5);
     if (s.show) Object.keys(state.show).forEach((k) => typeof s.show[k] === 'boolean' && (state.show[k] = s.show[k]));
-    if (typeof s.playSpeed === 'number') state.playSpeed = state.speed = s.playSpeed;
   } catch (e) {
     // 壊れた設定は無視する
   }
@@ -1356,6 +1373,73 @@ function syncPanel() {
   });
   document.querySelectorAll('[data-show]').forEach((c) => (c.checked = state.show[c.dataset.show]));
   $('input-speed').value = String(state.playSpeed);
+  updateSpeedButton();
+}
+
+// 速さのボタンの文字とメニューの選択中の項目を select の値に合わせる
+function updateSpeedButton() {
+  const select = document.getElementById('input-speed');
+  const option = select.selectedOptions[0]; // URL で選択肢にない速さを指定されたときは無い
+  document.getElementById('btn-speed').textContent = option ? option.textContent : `${state.playSpeed}倍速`;
+  document.querySelectorAll('#speed-menu li').forEach((li) =>
+    li.setAttribute('aria-selected', String(li.dataset.value === select.value))
+  );
+}
+
+// 速さのメニュー。ブラウザ標準のリストは下向きに開いて画面の外に出てしまうので、上向きに開く
+function setupSpeedMenu() {
+  const select = document.getElementById('input-speed');
+  const button = document.getElementById('btn-speed');
+  const menu = document.getElementById('speed-menu');
+  const items = [...select.options].map((o) => {
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option');
+    li.dataset.value = o.value;
+    li.textContent = o.textContent;
+    li.addEventListener('click', () => choose(o.value));
+    menu.appendChild(li);
+    return li;
+  });
+  let focused = -1;
+
+  const setFocused = (i) => {
+    focused = (i + items.length) % items.length;
+    items.forEach((li, k) => li.classList.toggle('focused', k === focused));
+  };
+  const openMenu = (open) => {
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    if (open) setFocused(select.selectedIndex);
+  };
+  const choose = (value) => {
+    openMenu(false);
+    button.focus();
+    if (value === select.value) return;
+    select.value = value;
+    updateSpeedButton();
+    select.dispatchEvent(new Event('change'));
+  };
+
+  button.addEventListener('click', () => openMenu(menu.hidden));
+  button.addEventListener('keydown', (e) => {
+    if (menu.hidden) {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { openMenu(true); e.preventDefault(); }
+      return;
+    }
+    switch (e.key) {
+      case 'ArrowUp': setFocused(focused - 1); break;
+      case 'ArrowDown': setFocused(focused + 1); break;
+      case 'Enter': case ' ': choose(items[focused].dataset.value); break;
+      case 'Escape': case 'Tab': openMenu(false); return;
+      default: return;
+    }
+    e.preventDefault();
+  });
+  // メニューの外を押したら閉じる
+  document.addEventListener('pointerdown', (e) => {
+    if (!menu.hidden && !e.target.closest('.speed-picker')) openMenu(false);
+  });
+  updateSpeedButton();
 }
 
 function setupPanel() {
@@ -1389,10 +1473,10 @@ function setupPanel() {
     syncPanel();
   });
   $('btn-play').addEventListener('click', togglePlay);
+  setupSpeedMenu();
   $('input-speed').addEventListener('change', (e) => {
     state.playSpeed = Number(e.target.value);
     setSpeed(state.playSpeed);
-    saveSettings();
   });
 
   // 場所

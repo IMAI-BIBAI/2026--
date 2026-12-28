@@ -113,14 +113,20 @@
   <div id="timebar" role="group" aria-label="時間の操作">
     <button type="button" data-step="-3600000" title="1時間もどす">−1時間</button>
     <button type="button" id="btn-play" title="再生／停止（スペースキー）">❚❚</button>
-    <select id="input-speed" title="時間の進む速さ">
-      <option value="-3600">逆再生 1時間/秒</option>
-      <option value="-600">逆再生 10分/秒</option>
-      <option value="1" selected>実時間</option>
-      <option value="60">1分/秒</option>
-      <option value="600">10分/秒</option>
-      <option value="3600">1時間/秒</option>
-    </select>
+    <!-- 速さの選択。画面の下端にあるので、ブラウザ標準のリストだと下にはみ出す。
+         値は select に持たせたまま、上向きに開く自作のメニューで選ぶ -->
+    <div class="speed-picker">
+      <select id="input-speed" title="時間の進む速さ" hidden>
+        <option value="-3600">逆再生 1時間/秒</option>
+        <option value="-600">逆再生 10分/秒</option>
+        <option value="1" selected>実時間</option>
+        <option value="60">1分/秒</option>
+        <option value="600">10分/秒</option>
+        <option value="3600">1時間/秒</option>
+      </select>
+      <button type="button" id="btn-speed" title="時間の進む速さ" aria-haspopup="listbox" aria-controls="speed-menu" aria-expanded="false">実時間</button>
+      <ul id="speed-menu" role="listbox" aria-label="時間の進む速さ" hidden></ul>
+    </div>
     <button type="button" data-step="3600000" title="1時間すすめる">＋1時間</button>
     <button type="button" id="btn-now" title="現在の時刻にもどす">現在</button>
   </div>
