@@ -424,7 +424,7 @@ select option {
   color: #ffe3a8;
 }
 
-/* 描画方式と時間のボタンの詳しい説明 */
+/* 描画方式・空の暗さ・時間のボタンの詳しい説明 */
 #hint {
   position: fixed;
   z-index: 30;

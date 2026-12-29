@@ -1190,16 +1190,17 @@ function switchRenderer() {
 }
 
 // カーソルを合わせたボタンの詳しい説明を出す
-//   描画方式：パネルの左（狭い画面ではボタンの下）、時間のボタン：バーの上
+//   設定パネルの中：パネルの左（狭い画面ではボタンの下か上）、時間のボタン：バーの上
 function setupHints() {
   const hint = document.getElementById('hint');
   const timebar = document.getElementById('timebar');
   document.querySelectorAll('[data-hint]').forEach((b) => {
     const inTimebar = timebar.contains(b);
-    // 時間のボタンは続けて何度も押すので、カーソルの無いスマホでは星空を隠さないよう出さない
-    if (inTimebar && window.matchMedia('(hover: none)').matches) return;
+    const isRenderer = !!b.closest('#renderer-switch');
+    // 時間と空の暗さは、星空を見ながら続けて操作するので、カーソルの無いスマホでは星空を隠さないよう出さない
+    if (!isRenderer && window.matchMedia('(hover: none)').matches) return;
     const show = (e) => {
-      if (inTimebar && e.type === 'focus' && !b.matches(':focus-visible')) return; // キーボードで選んだときだけ
+      if (!isRenderer && e.type === 'focusin' && !e.target.matches(':focus-visible')) return; // キーボードで選んだときだけ
       if (b.getAttribute('aria-expanded') === 'true') return; // 速さの一覧と重ならないように
       hint.innerHTML = '';
       const title = document.createElement('strong');
@@ -1213,16 +1214,20 @@ function setupHints() {
         hint.style.top = `${timebar.getBoundingClientRect().top - hint.offsetHeight - 8}px`;
         return;
       }
-      const panelLeft = document.getElementById('panel').getBoundingClientRect().left;
-      const fitsBeside = panelLeft >= hint.offsetWidth + 16;
-      hint.style.left = `${fitsBeside ? panelLeft - hint.offsetWidth - 8 : Math.max(8, window.innerWidth - hint.offsetWidth - 8)}px`;
-      hint.style.top = `${fitsBeside ? rect.top : rect.bottom + 6}px`;
+      const edge = document.getElementById('panel-tab').getBoundingClientRect().left; // タブに重ならないように
+      const fitsBeside = edge >= hint.offsetWidth + 16;
+      const maxTop = window.innerHeight - hint.offsetHeight - 8;
+      let top = rect.top;
+      if (!fitsBeside) top = rect.bottom + 6 <= maxTop ? rect.bottom + 6 : rect.top - hint.offsetHeight - 6;
+      hint.style.left = `${fitsBeside ? edge - hint.offsetWidth - 8 : Math.max(8, window.innerWidth - hint.offsetWidth - 8)}px`;
+      hint.style.top = `${clamp(top, 8, maxTop)}px`;
     };
     const hide = () => (hint.hidden = true);
     b.addEventListener('mouseenter', show);
     b.addEventListener('mouseleave', hide);
-    b.addEventListener('focus', show);
-    b.addEventListener('blur', hide);
+    // スライダーは枠（label）に説明を付けているので、中の入力欄に移ったときも届く focusin を使う
+    b.addEventListener('focusin', show);
+    b.addEventListener('focusout', hide);
   });
 }
 

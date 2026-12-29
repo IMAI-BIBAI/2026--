@@ -74,11 +74,11 @@
     <section>
       <h2>空の暗さ</h2>
       <div class="segmented" id="mag-presets">
-        <button type="button" data-mag="3">都会</button>
-        <button type="button" data-mag="4.5">郊外</button>
-        <button type="button" data-mag="6">山奥</button>
+        <button type="button" data-mag="3" data-hint-title="都会の夜空（3 等星まで）" data-hint="街あかりで空が明るく、特に明るい星だけが見えます。星の数は全天で約 180 個。天の川は見えません。">都会</button>
+        <button type="button" data-mag="4.5" data-hint-title="郊外の夜空（4.5 等星まで）" data-hint="街から少し離れた場所の空です。星の数は全天で約 900 個。天の川がうっすら見え、星座の形をたどりやすい明るさです。">郊外</button>
+        <button type="button" data-mag="6" data-hint-title="山奥の夜空（6 等星まで）" data-hint="街あかりのない真っ暗な空です。星の数は全天で約 5,000 個。目で見えるぎりぎりの暗い星まで見え、天の川もはっきり見えます。">山奥</button>
       </div>
-      <label class="slider">限界等級 <output id="out-mag"></output> 等
+      <label class="slider" data-hint-title="限界等級：どこまで暗い星を出すか" data-hint="目で見える、いちばん暗い星の明るさです。等級は数字が大きいほど暗い星なので、右に動かすほど星が増えます。昼間は空が明るいため、動かしても星は増えません。">限界等級 <output id="out-mag"></output> 等
         <input type="range" id="input-mag" min="1" max="6.5" step="0.1">
       </label>
     </section>
@@ -143,7 +143,7 @@
     <button type="button" id="btn-now" data-hint-title="今の星空にもどる" data-hint="日時を今の時刻に合わせ、速さも「実時間」にもどします。場所や見ている向きは変わりません。">現在<small>今の時刻</small></button>
   </div>
 
-  <!-- 描画方式と時間のボタンの詳しい説明（文章は各ボタンの data-hint。パネルやバーの外に出すので、その中には置かない） -->
+  <!-- 描画方式・空の暗さ・時間のボタンの詳しい説明（文章は各ボタンの data-hint。パネルやバーの外に出すので、その中には置かない） -->
   <div id="hint" role="tooltip" hidden></div>
 
   <!-- ページを開いたときに出す説明 -->
