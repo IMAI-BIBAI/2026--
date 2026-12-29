@@ -1187,7 +1187,7 @@ function loadSettings() {
 }
 
 // --- 描画方式の切り替え（もう一方のアプリを、今の日時・場所・向き・表示のまま開く） ---
-const OTHER_VERSION_URL = '../ブラウザ・プラネタリウムアプリ_WebGL/index.html';
+const OTHER_VERSION_URL = '../w/index.html';
 // 「逆行とは」の説明ページ（2 つの版で共通の 1 ファイル）。from は、戻る先の版
 const RETRO_ARTICLE_URL = 'retrograde.html#from=canvas';
 

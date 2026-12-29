@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ブラウザ・プラネタリウム（WebGL 版）</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 星空を描くキャンバス（WebGL / Three.js） -->
+  <canvas id="sky" aria-label="星空"></canvas>
+  <!-- 星座名・星の名前などの文字を重ねて描くキャンバス -->
+  <canvas id="labels" aria-hidden="true"></canvas>
+
+  <!-- 上部の情報表示 -->
+  <header id="status">
+    <div id="status-time"></div>
+    <div id="status-view"></div>
+    <!-- 逆行確認モードの間だけ出す行 -->
+    <div id="status-motion" class="retro-only"></div>
+    <div id="status-sky" class="retro-only"></div>
+  </header>
+
+  <!-- 逆行確認モード：仕組みの図 -->
+  <section id="retro-diagram" class="retro-only" aria-label="逆行して見える仕組み">
+    <button type="button" id="retro-diagram-toggle" aria-controls="retro-diagram-body" aria-expanded="true">
+      <span>なぜ戻って見えるの？</span><span id="retro-diagram-arrow" aria-hidden="true">▾</span>
+    </button>
+    <div id="retro-diagram-body">
+      <canvas id="retro-orbit" role="img" aria-label="太陽系を北から見下ろした図。地球から惑星が見える向きを線で示す"></canvas>
+      <div>
+        <p id="retro-diagram-text"></p>
+        <p><a class="retro-article" href="../c/retrograde.html">くわしい解説を読む</a></p>
+        <p class="note" id="retro-diagram-note"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 逆行確認モード：自分で見回したあとに出す、惑星の見える向きに戻すボタン -->
+  <button type="button" id="btn-retro-follow" hidden></button>
+
+  <!-- 逆行確認モードの始まりと終わり（文字は script.js が切り替える） -->
+  <button id="btn-retro" type="button">逆行を見る</button>
+  <!-- 使い方の説明を開くボタン -->
+  <button id="btn-guide" type="button" title="このページの説明と使い方" aria-label="このページの説明と使い方">？</button>
+
+  <!-- 設定パネルの開閉ボタン -->
+  <button id="panel-toggle" type="button" aria-controls="panel" aria-expanded="false">☰ 設定</button>
+
+  <!-- 設定パネル -->
+  <aside id="panel" aria-label="設定">
+    <section>
+      <h2>逆行確認モード</h2>
+      <p class="note retro-off">惑星はときどき、星空を戻って見えます。これが「逆行」です。今日までの 5 年間などを早送りして、その様子を確かめます。</p>
+      <button type="button" class="wide" id="btn-retro-panel">逆行確認モードをはじめる</button>
+      <p class="note"><a class="retro-article" href="../c/retrograde.html">逆行とは？ くわしい解説を読む</a></p>
+      <div class="retro-only">
+        <h3>惑星</h3>
+        <div class="chips" id="retro-planets"></div>
+        <h3>見る期間</h3>
+        <div class="segmented" id="retro-range">
+          <button type="button" data-range="past">過去5年間</button>
+          <button type="button" data-range="long">約2年間</button>
+          <button type="button" data-range="near">逆行の前後</button>
+        </div>
+        <p class="note">「過去5年間」は、今日までの 5 年間です。「前の逆行」を押していくと、さらに前の 5 年間へ移ります。「約2年間」は、選んだ逆行の前後 1 年ずつです。</p>
+        <h3>通り道の描き方</h3>
+        <div class="segmented" id="retro-connect">
+          <button type="button" data-connect="1">線で結ぶ</button>
+          <button type="button" data-connect="0">点だけ</button>
+        </div>
+        <p class="note">点は、惑星の<span id="retro-dot-interval"></span>の位置です。点の間がせまいところほど、ゆっくり動いています。</p>
+        <h3 id="retro-list-title"></h3>
+        <p class="note">押すと、その逆行が始まる少し前から再生します。</p>
+        <button type="button" class="wide" id="btn-retro-newer">▲ 新しいほうへ</button>
+        <ul id="retro-list"></ul>
+        <button type="button" class="wide" id="btn-retro-older">▼ もっと過去へさかのぼる</button>
+        <p class="note">星座が止まって見えるように、毎日およそ 4 分ずつ早い時刻の空を描きます。昼間の空になることもあるので、空の色は付けません。動きの速い月も描きません。</p>
+      </div>
+    </section>
+    <section>
+      <h2>描画方式</h2>
+      <div class="segmented" id="renderer-switch">
+        <button type="button" id="btn-switch-renderer" data-hint-title="Canvas：ステレオ投影" data-hint="空のドームを平面に写す方法です。WebGL より広く、全天を一度に見渡せます。形のゆがみが少なく、星空はインターネットがなくても表示できます。">Canvas</button>
+        <button type="button" class="active" aria-current="true" data-hint-title="WebGL：透視投影（3D カメラ）" data-hint="観測者を囲む球の内側を 3D カメラで見る方法です。GPU で描くので Canvas より動きが軽く、月の満ち欠けは 3D の球に光を当てて表します。視野は 100° までで、広げるほど画面の端が引き伸ばされます。表示にはインターネット接続が必要です。">WebGL</button>
+      </div>
+      <p class="note">Canvas は全天を一度に見渡せます。WebGL は 3D カメラの見え方で、視野は 100° までです。</p>
+    </section>
+
+    <section>
+      <h2>日時</h2>
+      <input type="datetime-local" id="input-date" step="60">
+    </section>
+
+    <section>
+      <h2>場所</h2>
+      <select id="input-place">
+        <option value="43.0618,141.3545">札幌</option>
+        <option value="38.2682,140.8694">仙台</option>
+        <option value="35.6895,139.6917" selected>東京</option>
+        <option value="35.1815,136.9066">名古屋</option>
+        <option value="34.6937,135.5023">大阪</option>
+        <option value="34.3853,132.4553">広島</option>
+        <option value="33.5902,130.4017">福岡</option>
+        <option value="26.2124,127.6809">那覇</option>
+        <option value="24.3448,124.1572">石垣島</option>
+        <option value="-33.8688,151.2093">シドニー（南半球）</option>
+        <option value="custom">緯度・経度を入力</option>
+      </select>
+      <div class="row">
+        <label>緯度<input type="number" id="input-lat" min="-90" max="90" step="0.01"></label>
+        <label>経度<input type="number" id="input-lon" min="-180" max="180" step="0.01"></label>
+      </div>
+      <button type="button" id="btn-geo" aria-controls="zip-form" aria-expanded="false">📍 郵便番号から現在地を入力する</button>
+      <!-- 現在地ボタンを押すと出てくる郵便番号の入力欄 -->
+      <form id="zip-form" hidden>
+        <label for="input-zip">郵便番号</label>
+        <div class="zip-row">
+          <input type="text" id="input-zip" inputmode="numeric" autocomplete="postal-code" placeholder="例：100-0001" maxlength="8">
+          <button type="submit">設定</button>
+        </div>
+      </form>
+      <p class="note" id="geo-message"></p>
+    </section>
+
+    <section>
+      <h2>空の暗さ</h2>
+      <div class="segmented" id="mag-presets">
+        <button type="button" data-mag="3" data-hint-title="都会の夜空（3 等星まで）" data-hint="街あかりで空が明るく、特に明るい星だけが見えます。星の数は全天で約 180 個。天の川は見えません。">都会</button>
+        <button type="button" data-mag="4.5" data-hint-title="郊外の夜空（4.5 等星まで）" data-hint="街から少し離れた場所の空です。星の数は全天で約 900 個。天の川がうっすら見え、星座の形をたどりやすい明るさです。">郊外</button>
+        <button type="button" data-mag="6" data-hint-title="山奥の夜空（6 等星まで）" data-hint="街あかりのない真っ暗な空です。星の数は全天で約 5,000 個。目で見えるぎりぎりの暗い星まで見え、天の川もはっきり見えます。">山奥</button>
+      </div>
+      <label class="slider" data-hint-title="限界等級：どこまで暗い星を出すか" data-hint="目で見える、いちばん暗い星の明るさです。等級は数字が大きいほど暗い星なので、右に動かすほど星が増えます。昼間は空が明るいため、動かしても星は増えません。">限界等級 <output id="out-mag"></output> 等
+        <input type="range" id="input-mag" min="1" max="6.5" step="0.1">
+      </label>
+    </section>
+
+    <section>
+      <h2>表示</h2>
+      <div class="checks">
+        <label><input type="checkbox" data-show="lines">星座線</label>
+        <label><input type="checkbox" data-show="conNames">星座名</label>
+        <label><input type="checkbox" data-show="starNames">星の名前</label>
+        <label><input type="checkbox" data-show="planets">太陽・月・惑星</label>
+        <label><input type="checkbox" data-show="milkyWay">天の川</label>
+        <label><input type="checkbox" data-show="atmosphere">空の色</label>
+        <label><input type="checkbox" data-show="ground">地面・方角</label>
+      </div>
+    </section>
+
+    <section>
+      <h2>向き</h2>
+      <div class="segmented" id="view-presets">
+        <button type="button" data-az="0">北</button>
+        <button type="button" data-az="90">東</button>
+        <button type="button" data-az="180">南</button>
+        <button type="button" data-az="270">西</button>
+        <button type="button" data-zenith>真上</button>
+      </div>
+      <p class="note">ドラッグで見回し、ホイール・ピンチで拡大縮小。星をクリックすると詳しい情報が出ます。</p>
+    </section>
+
+    <p class="credit">
+      星のデータ：Hipparcos 星表（<a href="https://github.com/ofrohn/d3-celestial" target="_blank" rel="noopener">d3-celestial</a> より）<br>
+      太陽・月・惑星の計算：<a href="https://github.com/cosinekitty/astronomy" target="_blank" rel="noopener">Astronomy Engine</a><br>
+      3D 表示：<a href="https://threejs.org/" target="_blank" rel="noopener">Three.js</a>
+    </p>
+  </aside>
+
+  <!-- 設定パネルの左に付くタブ。押すか左右に動かすと、パネルを右にしまったり出したりできる -->
+  <button id="panel-tab" type="button" aria-controls="panel" aria-expanded="false">
+    <span id="panel-tab-arrow" aria-hidden="true">‹</span>
+    <span id="panel-tab-label">設定</span>
+  </button>
+
+  <!-- 時間の操作 -->
+  <div id="timebar" role="group" aria-label="時間の操作">
+    <button type="button" data-step="-3600000" data-hint-title="1 時間もどす" data-hint="日時を 1 時間前にします。押すたびに 1 時間ずつもどります。">−1時間<small>もどす</small></button>
+    <button type="button" id="btn-play" data-hint-title="時間を止める・動かす" data-hint="時間を止めて星空を固定したり、もう一度動かしたりします。動く速さは、となりの「時間の速さ」で選べます。"><span id="play-icon" aria-hidden="true">❚❚</span><small id="play-label">停止</small></button>
+    <!-- 速さの選択。画面の下端にあるので、ブラウザ標準のリストだと下にはみ出す。
+         値は select に持たせたまま、上向きに開く自作のメニューで選ぶ -->
+    <div class="speed-picker">
+      <select id="input-speed" title="時間の進む速さ" hidden>
+        <option value="-3600">逆再生 1時間/秒</option>
+        <option value="-600">逆再生 10分/秒</option>
+        <option value="1" selected>実時間</option>
+        <option value="60">1分/秒</option>
+        <option value="600">10分/秒</option>
+        <option value="3600">1時間/秒</option>
+      </select>
+      <button type="button" id="btn-speed" aria-haspopup="listbox" aria-controls="speed-menu" aria-expanded="false" data-hint-title="時間の速さを選ぶ" data-hint="押すと速さの一覧が出ます。「10分/秒」なら 1 秒ごとに 10 分進み、星の動きがよくわかります。「逆再生」は時間をさかのぼり、「実時間」は本物の空と同じ速さで動きます。"><span id="speed-text">実時間</span><small>時間の速さ</small></button>
+      <ul id="speed-menu" role="listbox" aria-label="時間の進む速さ" hidden></ul>
+    </div>
+    <button type="button" data-step="3600000" data-hint-title="1 時間すすめる" data-hint="日時を 1 時間後にします。押すたびに 1 時間ずつすすみます。昼間で星が見えないときは、夜まですすめてみてください。">＋1時間<small>すすめる</small></button>
+    <button type="button" id="btn-now" data-hint-title="今の星空にもどる" data-hint="日時を今の時刻に合わせ、速さも「実時間」にもどします。場所や見ている向きは変わりません。">現在<small>今の時刻</small></button>
+  </div>
+
+  <!-- 逆行確認モードの、時間の操作 -->
+  <div id="retro-bar" class="retro-only" role="group" aria-label="逆行確認モードの時間の操作">
+    <input type="range" id="retro-time" min="0" max="1826" step="1" value="0" aria-label="日付を動かす">
+    <div id="retro-dates">
+      <span id="retro-start"></span>
+      <span id="retro-legend"><i></i>逆行の期間</span>
+      <span id="retro-end"></span>
+    </div>
+    <div id="retro-buttons">
+      <button type="button" id="btn-retro-prev" data-hint-title="1 つ前の逆行へさかのぼる" data-hint="同じ惑星の、1 つ前の逆行を、始まる少し前から再生します。続けて押すと、どんどん過去へさかのぼれます。">前の逆行<small>過去へ</small></button>
+      <button type="button" id="btn-retro-restart" data-hint-title="最初から見る" data-hint="今見ている期間のはじめにもどって、もう一度再生します。"><span aria-hidden="true">↺</span><small>最初から</small></button>
+      <button type="button" id="btn-retro-play" data-hint-title="時間を止める・動かす" data-hint="止めると、その日の惑星の位置をじっくり見られます。上のつまみを左右に動かすと、好きな日付に移れます。"><span id="retro-play-icon" aria-hidden="true">▶</span><small id="retro-play-label">再生</small></button>
+      <div class="retro-speed">
+        <button type="button" id="btn-retro-speed" aria-haspopup="listbox" aria-controls="retro-speed-menu" aria-expanded="false" data-hint-title="時間の速さを選ぶ" data-hint="「おまかせ」は、逆行のところだけゆっくり進めます。「10日/秒」は 1 秒で 10 日ずつ進み、「逆再生」は時間をさかのぼります。"><span id="retro-speed-text">おまかせ</span><small>時間の速さ</small></button>
+        <ul id="retro-speed-menu" role="listbox" aria-label="時間の速さ" hidden></ul>
+      </div>
+      <button type="button" id="btn-retro-next" data-hint-title="1 つ次の逆行へ進む" data-hint="同じ惑星の、次の逆行を、始まる少し前から再生します。これから起こる逆行も見られます。">次の逆行<small>先へ</small></button>
+    </div>
+  </div>
+
+  <!-- 逆行確認モードのお知らせ（最後まで再生したときなど） -->
+  <div id="retro-toast" role="status" hidden></div>
+  <!-- 描画方式・空の暗さ・時間のボタンの詳しい説明（文章は各ボタンの data-hint。パネルやバーの外に出すので、その中には置かない） -->
+  <div id="hint" role="tooltip" hidden></div>
+
+  <!-- ページを開いたときに出す説明 -->
+  <dialog id="guide" aria-labelledby="guide-title">
+    <div class="guide-box">
+      <div class="guide-body">
+        <h1 id="guide-title">ブラウザ・プラネタリウム</h1>
+        <p>日時と場所を選ぶと、そのとき見える星空を画面に映すプラネタリウムです。約 5,000 個の星と星座、天の川、太陽・月・惑星を、実際の観測データと計算をもとに表示します。昔や未来の星空、海外の星空も見られます。</p>
+        <h2>使い方</h2>
+        <dl>
+          <dt>見回す</dt>
+          <dd>画面をドラッグ（スマホは指でなぞる）</dd>
+          <dt>拡大・縮小</dt>
+          <dd>マウスのホイール（スマホは 2 本の指を広げる・つまむ）</dd>
+          <dt>星を調べる</dt>
+          <dd>星や月、惑星を押すと、名前や明るさ、見える方角が出ます</dd>
+          <dt>時間を動かす</dt>
+          <dd>画面の下のバーで、1 時間ずつ動かす・止める・早送りや逆再生にする。「現在」で今の時刻に戻ります。昼間は空が明るくて星が見えないので、夜まで進めてみてください</dd>
+          <dt>日時や場所を変える</dt>
+          <dd>右上の「☰ 設定」か、画面の右のタブを押す。もう一度押すと、設定を右にしまえます。空の暗さや、星座線・星座名を出すかどうかも選べます</dd>
+          <dt>逆行を見る</dt>
+          <dd>右上の「逆行を見る」を押すと、惑星が星空を戻って見える<strong class="retro">「逆行」</strong>を、早送りで確かめられます
+            <button type="button" id="btn-guide-retro">逆行を見てみる</button></dd>
+          <dt class="guide-keys">キーボード</dt>
+          <dd class="guide-keys">矢印キーで見回す、＋／−で拡大・縮小、スペースで停止・再生</dd>
+        </dl>
+        <p class="note">この説明は、右上の「？」でいつでも見られます。</p>
+      </div>
+      <div class="guide-foot">
+        <label><input type="checkbox" id="guide-hide">次から表示しない</label>
+        <button type="button" id="btn-guide-close" autofocus>星空を見る</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 逆行確認モードを始めたときに出す、くわしい説明 -->
+  <dialog id="retro-guide" aria-labelledby="retro-guide-title">
+    <div class="guide-box">
+      <div class="guide-body">
+        <h1 id="retro-guide-title">逆行確認モード</h1>
+        <p>惑星はふだん、星座の間を西から東へ少しずつ動いて見えます。ところが、ときどき向きを変えて、西へ戻って見えることがあります。これが<strong class="retro">「逆行」</strong>です。</p>
+        <p>このモードでは、今日までの 5 年間の火星の動きを、2 分ほどに縮めて再生します。</p>
+        <p><a class="retro-article" href="../c/retrograde.html">逆行はなぜ起こるのか、研究から何がわかったのかを、くわしく読む</a></p>
+        <h2>使い方</h2>
+        <dl>
+          <dt>画面の見方</dt>
+          <dd>線は惑星の通り道です。<span class="direct">青は東へ進んだところ</span>、<span class="retro">オレンジは西へ戻ったところ</span>です。小さな点の間がせまいほど、ゆっくり動いています</dd>
+          <dt>過去へさかのぼる</dt>
+          <dd>下のバーの「前の逆行」を押すたびに、1 つ前の逆行へ移ります</dd>
+          <dt>時間を動かす</dt>
+          <dd>つまみを左右に動かすと、好きな日付に移れます。▶ で再生、❚❚ で停止します。速さも選べます</dd>
+          <dt>見回す・拡大</dt>
+          <dd>ふだんの星空と同じです。見回したあとは「火星を追う」を押すと、惑星の見える向きに戻ります</dd>
+          <dt>戻って見えるわけ</dt>
+          <dd>「なぜ戻って見えるの？」の図で、地球と惑星の位置を確かめられます。閉じているときは、押すと開きます</dd>
+          <dt>ほかの惑星</dt>
+          <dd>「☰ 設定」で、水星から海王星まで選べます。見る期間や、点を線で結ぶかどうかも変えられます</dd>
+          <dt>空の描き方</dt>
+          <dd>星座が止まって見える時刻を選んで描くので、昼間の空のこともあります。昼間でも星が見えるように、空の色は付けません。動きの速い月も描きません</dd>
+          <dt>おわる</dt>
+          <dd>右上の「✕ 終える」を押すと、もとの星空に戻ります</dd>
+        </dl>
+        <p class="note">この説明は、モードの間、右上の「？」でいつでも見られます。</p>
+      </div>
+      <div class="guide-foot">
+        <label><input type="checkbox" id="retro-guide-hide">次から表示しない</label>
+        <button type="button" id="btn-retro-guide-close" autofocus>逆行を見る</button>
+      </div>
+    </div>
+  </dialog>
+  <!-- 星をクリックしたときの情報 -->
+  <div id="tooltip" hidden></div>
+
+  <!-- 太陽・月・惑星の位置計算ライブラリ（読み込めなくても星空は表示される） -->
+  <script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
+  <!-- 3D 表示のライブラリ Three.js。読み込めたら script.js に知らせる -->
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js';
+    window.THREE = THREE;
+    window.dispatchEvent(new Event('three-ready'));
+  </script>
+  <script src="script.js"></script>
+</body>
+</html>
