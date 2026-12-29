@@ -879,7 +879,8 @@ function updateStatus() {
     const value = toInputValue(state.date);
     if (dateInput.value !== value) dateInput.value = value;
   }
-  setText(document.getElementById('btn-play'), state.speed === 0 ? '▶' : '❚❚');
+  setText(document.getElementById('play-icon'), state.speed === 0 ? '▶' : '❚❚');
+  setText(document.getElementById('play-label'), state.speed === 0 ? '再生' : '停止');
 }
 
 // --- クリックした天体の情報 ---
@@ -922,7 +923,7 @@ function updateTooltip() {
   tip.hidden = false;
   // 画面からはみ出さない位置に置く
   const x = Math.min(px + 14, proj.w - tip.offsetWidth - 8);
-  const y = py + 14 + tip.offsetHeight > proj.h - 70 ? py - tip.offsetHeight - 14 : py + 14;
+  const y = py + 14 + tip.offsetHeight > proj.h - 84 ? py - tip.offsetHeight - 14 : py + 14;
   tip.style.left = `${Math.max(8, x)}px`;
   tip.style.top = `${Math.max(8, y)}px`;
 }
@@ -1188,18 +1189,31 @@ function switchRenderer() {
   location.href = `${OTHER_VERSION_URL}?${q}`;
 }
 
-// カーソルを合わせた描画方式の説明を、パネルの左（狭い画面ではボタンの下）に出す
-function setupRendererHints() {
-  const hint = document.getElementById('renderer-hint');
-  document.querySelectorAll('#renderer-switch button').forEach((b) => {
-    const show = () => {
+// カーソルを合わせたボタンの詳しい説明を出す
+//   描画方式：パネルの左（狭い画面ではボタンの下）、時間のボタン：バーの上
+function setupHints() {
+  const hint = document.getElementById('hint');
+  const timebar = document.getElementById('timebar');
+  document.querySelectorAll('[data-hint]').forEach((b) => {
+    const inTimebar = timebar.contains(b);
+    // 時間のボタンは続けて何度も押すので、カーソルの無いスマホでは星空を隠さないよう出さない
+    if (inTimebar && window.matchMedia('(hover: none)').matches) return;
+    const show = (e) => {
+      if (inTimebar && e.type === 'focus' && !b.matches(':focus-visible')) return; // キーボードで選んだときだけ
+      if (b.getAttribute('aria-expanded') === 'true') return; // 速さの一覧と重ならないように
       hint.innerHTML = '';
       const title = document.createElement('strong');
       title.textContent = b.dataset.hintTitle;
       hint.append(title, document.createElement('br'), b.dataset.hint);
       hint.hidden = false;
-      const panelLeft = document.getElementById('panel').getBoundingClientRect().left;
       const rect = b.getBoundingClientRect();
+      if (inTimebar) {
+        const left = rect.left + (rect.width - hint.offsetWidth) / 2;
+        hint.style.left = `${clamp(left, 8, window.innerWidth - hint.offsetWidth - 8)}px`;
+        hint.style.top = `${timebar.getBoundingClientRect().top - hint.offsetHeight - 8}px`;
+        return;
+      }
+      const panelLeft = document.getElementById('panel').getBoundingClientRect().left;
       const fitsBeside = panelLeft >= hint.offsetWidth + 16;
       hint.style.left = `${fitsBeside ? panelLeft - hint.offsetWidth - 8 : Math.max(8, window.innerWidth - hint.offsetWidth - 8)}px`;
       hint.style.top = `${fitsBeside ? rect.top : rect.bottom + 6}px`;
@@ -1290,7 +1304,7 @@ function syncPanel() {
 function updateSpeedButton() {
   const select = document.getElementById('input-speed');
   const option = select.selectedOptions[0]; // URL で選択肢にない速さを指定されたときは無い
-  document.getElementById('btn-speed').textContent = option ? option.textContent : `${state.playSpeed}倍速`;
+  document.getElementById('speed-text').textContent = option ? option.textContent : `${state.playSpeed}倍速`;
   document.querySelectorAll('#speed-menu li').forEach((li) =>
     li.setAttribute('aria-selected', String(li.dataset.value === select.value))
   );
@@ -1319,6 +1333,7 @@ function setupSpeedMenu() {
   const openMenu = (open) => {
     menu.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
+    document.getElementById('hint').hidden = true; // 一覧と説明が重ならないように
     if (open) setFocused(select.selectedIndex);
   };
   const choose = (value) => {
@@ -1345,6 +1360,8 @@ function setupSpeedMenu() {
     }
     e.preventDefault();
   });
+  // 一覧を押してもボタンの選択状態が外れないように（外れると、選んだあとに説明が出てしまう）
+  menu.addEventListener('mousedown', (e) => e.preventDefault());
   // メニューの外を押したら閉じる
   document.addEventListener('pointerdown', (e) => {
     if (!menu.hidden && !e.target.closest('.speed-picker')) openMenu(false);
@@ -1354,19 +1371,44 @@ function setupSpeedMenu() {
 
 function setupPanel() {
   const $ = (id) => document.getElementById(id);
-  const panel = $('panel'), toggle = $('panel-toggle');
+  const panel = $('panel'), toggle = $('panel-toggle'), tab = $('panel-tab');
 
   const openPanel = (open) => {
     panel.classList.toggle('open', open);
     toggle.setAttribute('aria-expanded', String(open));
+    tab.setAttribute('aria-expanded', String(open));
+    $('panel-tab-arrow').textContent = open ? '›' : '‹';
+    $('panel-tab-label').textContent = open ? 'しまう' : '設定';
   };
-  toggle.addEventListener('click', () => openPanel(!panel.classList.contains('open')));
+  const togglePanel = () => openPanel(!panel.classList.contains('open'));
+  toggle.addEventListener('click', togglePanel);
+  // タブは、押すほかに、つかんで右に動かすとしまい、左に動かすと出す
+  let tabX = null, tabMoved = false;
+  tab.addEventListener('pointerdown', (e) => {
+    tab.setPointerCapture(e.pointerId);
+    tabX = e.clientX;
+  });
+  tab.addEventListener('pointermove', (e) => {
+    if (tabX === null || Math.abs(e.clientX - tabX) < 20) return;
+    openPanel(e.clientX < tabX);
+    tabX = null;
+    tabMoved = true;
+  });
+  const releaseTab = () => {
+    tabX = null;
+    setTimeout(() => (tabMoved = false)); // すぐ後に来るクリックだけを無視する
+  };
+  tab.addEventListener('pointerup', releaseTab);
+  tab.addEventListener('pointercancel', releaseTab);
+  tab.addEventListener('click', () => {
+    if (!tabMoved) togglePanel();
+  });
   // 広い画面では最初から開いておく
   openPanel(window.innerWidth > 1000);
 
   // 描画方式
   $('btn-switch-renderer').addEventListener('click', switchRenderer);
-  setupRendererHints();
+  setupHints();
 
   // 日時
   $('input-date').addEventListener('change', (e) => {

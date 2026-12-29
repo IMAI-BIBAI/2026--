@@ -5,6 +5,7 @@
   --text: #dfe7ff;
   --text-dim: #8f9cc0;
   --accent: #7fb2ff;
+  --panel-edge: 298px; /* 画面の右端から設定パネルの左端まで */
 }
 
 * {
@@ -126,7 +127,7 @@ select option {
   position: fixed;
   top: calc(52px + env(safe-area-inset-top));
   right: 8px;
-  bottom: 72px;
+  bottom: 86px;
   z-index: 10;
   width: 290px;
   overflow-y: auto;
@@ -136,11 +137,53 @@ select option {
   border-radius: 10px;
   backdrop-filter: blur(6px);
   transform: translateX(calc(100% + 16px));
-  transition: transform 0.25s ease;
+  visibility: hidden; /* しまっている間は、Tab キーで中のボタンに移らないように */
+  transition: transform 0.25s ease, visibility 0.25s;
 }
 
 #panel.open {
   transform: none;
+  visibility: visible;
+}
+
+/* 設定パネルの左に付くタブ。しまっている間は画面の右端に残る */
+#panel-tab {
+  position: fixed;
+  top: calc(50% - 48px);
+  right: var(--panel-edge);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 28px;
+  height: 96px;
+  padding: 0;
+  background: var(--panel-bg);
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+  touch-action: none; /* 指で左右に動かせるように */
+  transition: transform 0.25s ease;
+}
+
+#panel:not(.open) + #panel-tab {
+  transform: translateX(var(--panel-edge));
+}
+
+#panel-tab:hover {
+  background: rgba(60, 82, 136, 0.95);
+}
+
+#panel-tab-arrow {
+  font-size: 18px;
+  line-height: 1;
+}
+
+#panel-tab-label {
+  writing-mode: vertical-rl;
+  font-size: 12px;
+  letter-spacing: 0.1em;
 }
 
 #panel section {
@@ -290,8 +333,21 @@ select option {
   white-space: nowrap;
 }
 
+/* ボタンの下段に、何のボタンかの短い説明を付ける */
+#timebar button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.35;
+}
+
+#timebar small {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
 #btn-play {
-  min-width: 44px;
+  min-width: 48px;
 }
 
 /* 速さのメニュー（上向きに開く） */
@@ -304,15 +360,16 @@ select option {
 #btn-speed {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-align: left;
 }
 
-#btn-speed::after {
-  content: "▴";
-  margin-left: 8px;
-  color: var(--text-dim);
+#speed-text {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#btn-speed small::after {
+  content: " ▴";
 }
 
 #speed-menu {
@@ -367,8 +424,8 @@ select option {
   color: #ffe3a8;
 }
 
-/* 描画方式のボタンの説明 */
-#renderer-hint {
+/* 描画方式と時間のボタンの詳しい説明 */
+#hint {
   position: fixed;
   z-index: 30;
   width: min(280px, calc(100vw - 16px));
@@ -381,7 +438,7 @@ select option {
   pointer-events: none;
 }
 
-#renderer-hint strong {
+#hint strong {
   color: var(--accent);
 }
 
@@ -533,14 +590,22 @@ select option {
 
 /* ===== スマートフォン ===== */
 @media (max-width: 700px) {
+  :root {
+    --panel-edge: calc(100vw - 34px); /* 左にタブの分をあける */
+  }
+
   #panel {
     top: auto;
-    left: 8px;
+    left: 34px;
     right: 8px;
-    bottom: calc(66px + env(safe-area-inset-bottom));
+    bottom: calc(80px + env(safe-area-inset-bottom));
     width: auto;
     max-height: 60vh;
-    transform: translateY(calc(100% + 80px));
+  }
+
+  #panel-tab {
+    top: auto;
+    bottom: calc(80px + 30vh - 48px + env(safe-area-inset-bottom));
   }
 
   #timebar {
@@ -552,8 +617,16 @@ select option {
   }
 
   #timebar button {
-    padding: 6px 6px;
+    padding: 6px 4px;
     font-size: 13px;
+  }
+
+  #timebar small {
+    font-size: 10px;
+  }
+
+  #btn-play {
+    min-width: 40px;
   }
 
   #timebar .speed-picker {

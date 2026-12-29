@@ -112,10 +112,16 @@
     </p>
   </aside>
 
+  <!-- 設定パネルの左に付くタブ。押すか左右に動かすと、パネルを右にしまったり出したりできる -->
+  <button id="panel-tab" type="button" aria-controls="panel" aria-expanded="false">
+    <span id="panel-tab-arrow" aria-hidden="true">‹</span>
+    <span id="panel-tab-label">設定</span>
+  </button>
+
   <!-- 時間の操作 -->
   <div id="timebar" role="group" aria-label="時間の操作">
-    <button type="button" data-step="-3600000" title="1時間もどす">−1時間</button>
-    <button type="button" id="btn-play" title="再生／停止（スペースキー）">❚❚</button>
+    <button type="button" data-step="-3600000" data-hint-title="1 時間もどす" data-hint="日時を 1 時間前にします。押すたびに 1 時間ずつもどります。">−1時間<small>もどす</small></button>
+    <button type="button" id="btn-play" data-hint-title="時間を止める・動かす" data-hint="時間を止めて星空を固定したり、もう一度動かしたりします。動く速さは、となりの「時間の速さ」で選べます。"><span id="play-icon" aria-hidden="true">❚❚</span><small id="play-label">停止</small></button>
     <!-- 速さの選択。画面の下端にあるので、ブラウザ標準のリストだと下にはみ出す。
          値は select に持たせたまま、上向きに開く自作のメニューで選ぶ -->
     <div class="speed-picker">
@@ -127,15 +133,15 @@
         <option value="600">10分/秒</option>
         <option value="3600">1時間/秒</option>
       </select>
-      <button type="button" id="btn-speed" title="時間の進む速さ" aria-haspopup="listbox" aria-controls="speed-menu" aria-expanded="false">実時間</button>
+      <button type="button" id="btn-speed" aria-haspopup="listbox" aria-controls="speed-menu" aria-expanded="false" data-hint-title="時間の速さを選ぶ" data-hint="押すと速さの一覧が出ます。「10分/秒」なら 1 秒ごとに 10 分進み、星の動きがよくわかります。「逆再生」は時間をさかのぼり、「実時間」は本物の空と同じ速さで動きます。"><span id="speed-text">実時間</span><small>時間の速さ</small></button>
       <ul id="speed-menu" role="listbox" aria-label="時間の進む速さ" hidden></ul>
     </div>
-    <button type="button" data-step="3600000" title="1時間すすめる">＋1時間</button>
-    <button type="button" id="btn-now" title="現在の時刻にもどす">現在</button>
+    <button type="button" data-step="3600000" data-hint-title="1 時間すすめる" data-hint="日時を 1 時間後にします。押すたびに 1 時間ずつすすみます。昼間で星が見えないときは、夜まですすめてみてください。">＋1時間<small>すすめる</small></button>
+    <button type="button" id="btn-now" data-hint-title="今の星空にもどる" data-hint="日時を今の時刻に合わせ、速さも「実時間」にもどします。場所や見ている向きは変わりません。">現在<small>今の時刻</small></button>
   </div>
 
-  <!-- 描画方式のボタンの説明（パネルの外にはみ出して出すので、パネルの中には置かない） -->
-  <div id="renderer-hint" role="tooltip" hidden></div>
+  <!-- 描画方式と時間のボタンの詳しい説明（文章は各ボタンの data-hint。パネルやバーの外に出すので、その中には置かない） -->
+  <div id="hint" role="tooltip" hidden></div>
 
   <!-- ページを開いたときに出す説明 -->
   <dialog id="guide" aria-labelledby="guide-title">
@@ -154,7 +160,7 @@
           <dt>時間を動かす</dt>
           <dd>画面の下のバーで、1 時間ずつ動かす・止める・早送りや逆再生にする。「現在」で今の時刻に戻ります。昼間は空が明るくて星が見えないので、夜まで進めてみてください</dd>
           <dt>日時や場所を変える</dt>
-          <dd>右上の「☰ 設定」を押す。空の暗さや、星座線・星座名を出すかどうかも選べます</dd>
+          <dd>右上の「☰ 設定」か、画面の右のタブを押す。もう一度押すと、設定を右にしまえます。空の暗さや、星座線・星座名を出すかどうかも選べます</dd>
           <dt class="guide-keys">キーボード</dt>
           <dd class="guide-keys">矢印キーで見回す、＋／−で拡大・縮小、スペースで停止・再生</dd>
         </dl>
