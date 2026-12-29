@@ -7,7 +7,7 @@
  *   2. 天文計算（恒星時・歳差・地平座標・大気差）… Canvas 版と同じ
  *   3. 3D の舞台（Three.js）：星・星座線・空・天の川・地面・太陽/月/惑星
  *   4. 描画のまとめ役と文字（ラベル）の表示
- *   5. 操作（ドラッグ・ズーム・キーボード・設定パネル）
+ *   5. 操作（ドラッグ・ズーム・キーボード・設定パネル）と、逆行確認モード
  *   6. 自己テスト（index.html?test で実行）
  *   7. 起動
  *   （末尾）星のデータ
@@ -645,8 +645,9 @@ let sunAltitude = -90;
 function updateBodies() {
   bodyPositions = [];
   if (hasAstronomy) {
-    const observer = new Astronomy.Observer(state.lat, state.lon, 0);
+    const observer = new Astronomy.Observer(state.lat, skyLongitude(), 0);
     for (const body of BODIES) {
+      if (hiddenInRetro(body.id)) continue;
       const equ = Astronomy.Equator(body.id, state.date, observer, true, true);
       const hor = Astronomy.Horizon(state.date, observer, equ.ra, equ.dec, 'normal');
       const [e, n, u] = altAzToVec(hor.altitude, hor.azimuth);
@@ -669,10 +670,11 @@ function updateBodies() {
 const skyCache = { key: '', matrix: null };
 
 function updateSkyPositions() {
-  const key = `${state.date.getTime()}|${state.lat}|${state.lon}`;
+  const lon = skyLongitude();
+  const key = `${state.date.getTime()}|${state.lat}|${lon}`;
   if (key === skyCache.key) return;
   skyCache.key = key;
-  const M = horizonMatrix(state.date, state.lat, state.lon);
+  const M = horizonMatrix(state.date, state.lat, lon);
   skyCache.matrix = M;
   sharedM.value.set(...M); // Matrix3.set は行ごとの並びで受け取る
   skyDome.material.uniforms.uMInv.value.set(...M).transpose(); // 回転行列なので逆行列 = 転置
@@ -717,13 +719,13 @@ function skyColorsFor(sunAlt) {
 
 // 0（夜）〜 1（昼）
 function daylight() {
-  if (!state.show.atmosphere) return 0;
+  if (!showsSkyColor()) return 0;
   return clamp((sunAltitude + 18) / 18, 0, 1);
 }
 
 // 空が明るいと暗い星は見えない。太陽高度から決まる「見える限界の等級」
 function skyLimitMag() {
-  if (!state.show.atmosphere) return 99;
+  if (!showsSkyColor()) return 99;
   const s = sunAltitude;
   if (s <= -18) return 99;
   if (s <= -12) return lerp(4, 7, (-12 - s) / 6);
@@ -765,6 +767,10 @@ function setText(el, text) {
 }
 
 function updateStatus() {
+  if (retro.on) {
+    updateRetroStatus();
+    return;
+  }
   const v = state.view;
   setText(document.getElementById('status-time'), `${formatDate(state.date)}　${state.placeName}`);
   setText(
@@ -825,8 +831,8 @@ function degPerPixel() {
 function updateUniforms() {
   const day = daylight();
   // 空の色
-  let [zenith, horizon] = state.show.atmosphere ? skyColorsFor(sunAltitude) : [[2, 4, 10], [2, 4, 10]];
-  if (state.show.atmosphere) {
+  let [zenith, horizon] = showsSkyColor() ? skyColorsFor(sunAltitude) : [[2, 4, 10], [2, 4, 10]];
+  if (showsSkyColor()) {
     const pollution = clamp((6 - state.limitMag) / 3, 0, 1) * (1 - day);
     horizon = horizon.map((v, i) => v + [38, 28, 14][i] * pollution);
     zenith = zenith.map((v, i) => v + [6, 6, 8][i] * pollution);
@@ -837,7 +843,7 @@ function updateUniforms() {
   // 朝焼け・夕焼け
   const sun = bodyPositions.find((p) => p.body.id === 'Sun');
   su.uSunGlow.value = 0;
-  if (state.show.atmosphere && sun && sunAltitude > -14) {
+  if (showsSkyColor() && sun && sunAltitude > -14) {
     su.uSunDir.value.copy(enuToWorld(sun.e, sun.n, sun.u, 1));
     su.uSunGlow.value = sunAltitude > 0 ? clamp(1 - sunAltitude / 25, 0.25, 1) : clamp((sunAltitude + 14) / 14, 0, 1);
   }
@@ -927,6 +933,7 @@ function onScreen(x, y, margin) {
 }
 
 function drawLabel(text, x, y, color) {
+  if (hiddenByRetro(octx, text, x, y)) return;
   octx.strokeStyle = 'rgba(2, 4, 10, 0.8)';
   octx.lineWidth = 3;
   octx.strokeText(text, x, y);
@@ -942,6 +949,7 @@ function drawOverlay() {
   camForward.set(0, 0, -1).applyQuaternion(camera.quaternion);
   const gu = 0; // 地平線（高度 0°）
   const guideAlpha = 1 - 0.55 * daylight();
+  if (retro.on) drawRetro();
 
   // 星座名
   if (state.show.conNames) {
@@ -991,8 +999,8 @@ function drawOverlay() {
     }
   }
 
-  // 方角
-  if (state.show.ground) {
+  // 方角（逆行確認モードの間は drawCompass で描く）
+  if (state.show.ground && !retro.on) {
     octx.textAlign = 'center';
     octx.textBaseline = 'top';
     DIRECTIONS.forEach((label, k) => {
@@ -1032,7 +1040,7 @@ function updateTooltip() {
   tip.hidden = false;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const x = Math.min(sx + 14, w - tip.offsetWidth - 8);
-  const y = sy + 14 + tip.offsetHeight > h - 84 ? sy - tip.offsetHeight - 14 : sy + 14;
+  const y = sy + 14 + tip.offsetHeight > h - (retro.on ? shownBar : 84) ? sy - tip.offsetHeight - 14 : sy + 14;
   tip.style.left = `${Math.max(8, x)}px`;
   tip.style.top = `${Math.max(8, y)}px`;
 }
@@ -1099,6 +1107,10 @@ function requestRender() {
 
 function frame(now) {
   rafId = 0;
+  if (retro.on) {
+    retroFrame(now);
+    return;
+  }
   const clock = Date.now();
   let dt = 0;
   if (lastFrameTime) {
@@ -1126,9 +1138,11 @@ function frame(now) {
 // ===== 5. 操作 =====
 
 function setView(az, alt, fov) {
+  const before = { ...state.view };
   state.view.az = norm360(az);
   state.view.alt = clamp(alt, VIEW_LIMITS.minAlt, VIEW_LIMITS.maxAlt);
   state.view.fov = clamp(fov, VIEW_LIMITS.minFov, VIEW_LIMITS.maxFov);
+  if (retro.on) retroViewMoved(state.view.az !== before.az || state.view.alt !== before.alt);
   requestRender();
 }
 
@@ -1226,6 +1240,10 @@ function setSpeed(speed) {
 }
 
 function togglePlay() {
+  if (retro.on) {
+    toggleRetroPlay();
+    return;
+  }
   setSpeed(state.speed === 0 ? state.playSpeed : 0);
 }
 
@@ -1261,10 +1279,12 @@ function loadSettings() {
 const OTHER_VERSION_URL = '../ブラウザ・プラネタリウムアプリ/index.html';
 
 function switchRenderer() {
-  const { az, alt, fov } = state.view;
+  // 逆行確認モードの間は、入る前の日時・速さ・向きを渡し、モードはモードとして引き継ぐ
+  const { date, speed, playSpeed, view } = retro.on ? stateBeforeRetro() : state;
+  const { az, alt, fov } = view;
   const q = new URLSearchParams({
     switch: '1',
-    date: state.date.toISOString(),
+    date: date.toISOString(),
     lat: state.lat,
     lon: state.lon,
     place: state.placeName,
@@ -1272,9 +1292,10 @@ function switchRenderer() {
     alt,
     fov,
     mag: state.limitMag,
-    speed: state.speed,
-    play: state.playSpeed,
+    speed,
+    play: playSpeed,
     show: Object.keys(state.show).filter((k) => state.show[k]).join(','),
+    ...retroUrlParams(),
   });
   location.href = `${OTHER_VERSION_URL}?${q}`;
 }
@@ -1283,9 +1304,8 @@ function switchRenderer() {
 //   設定パネルの中：パネルの左（狭い画面ではボタンの下か上）、時間のボタン：バーの上
 function setupHints() {
   const hint = document.getElementById('hint');
-  const timebar = document.getElementById('timebar');
   document.querySelectorAll('[data-hint]').forEach((b) => {
-    const inTimebar = timebar.contains(b);
+    const bar = b.closest('#timebar, #retro-bar');
     const isRenderer = !!b.closest('#renderer-switch');
     // 時間と空の暗さは、星空を見ながら続けて操作するので、カーソルの無いスマホでは星空を隠さないよう出さない
     if (!isRenderer && window.matchMedia('(hover: none)').matches) return;
@@ -1298,10 +1318,10 @@ function setupHints() {
       hint.append(title, document.createElement('br'), b.dataset.hint);
       hint.hidden = false;
       const rect = b.getBoundingClientRect();
-      if (inTimebar) {
+      if (bar) {
         const left = rect.left + (rect.width - hint.offsetWidth) / 2;
         hint.style.left = `${clamp(left, 8, window.innerWidth - hint.offsetWidth - 8)}px`;
-        hint.style.top = `${timebar.getBoundingClientRect().top - hint.offsetHeight - 8}px`;
+        hint.style.top = `${bar.getBoundingClientRect().top - hint.offsetHeight - 8}px`;
         return;
       }
       const edge = document.getElementById('panel-tab').getBoundingClientRect().left; // タブに重ならないように
@@ -1326,6 +1346,7 @@ function setLocation(lat, lon, name) {
   state.lat = clamp(lat, -90, 90);
   state.lon = clamp(lon, -180, 180);
   state.placeName = name;
+  if (retro.on) turnRetroSky();
   syncPanel();
   saveSettings();
   requestRender();
@@ -1474,6 +1495,7 @@ function setupPanel() {
     tab.setAttribute('aria-expanded', String(open));
     $('panel-tab-arrow').textContent = open ? '›' : '‹';
     $('panel-tab-label').textContent = open ? 'しまう' : '設定';
+    layoutRetro(); // 通り道がパネルに隠れないように
   };
   const togglePanel = () => openPanel(!panel.classList.contains('open'));
   toggle.addEventListener('click', togglePanel);
@@ -1501,6 +1523,12 @@ function setupPanel() {
   // 広い画面では最初から開いておく
   openPanel(window.innerWidth > 1000);
 
+  // 逆行確認モード。せまい画面では、星空が見えるようにパネルをしまう
+  $('btn-retro-panel').addEventListener('click', () => {
+    if (window.innerWidth <= 1000) openPanel(false);
+    toggleRetroMode();
+  });
+
   // 描画方式
   $('btn-switch-renderer').addEventListener('click', switchRenderer);
   setupHints();
@@ -1508,7 +1536,9 @@ function setupPanel() {
   // 日時
   $('input-date').addEventListener('change', (e) => {
     const d = new Date(e.target.value);
-    if (!isNaN(d)) setDate(d);
+    if (isNaN(d)) return;
+    if (retro.on) goToRetroDate(d.getTime());
+    else setDate(d);
   });
   document.querySelectorAll('[data-step]').forEach((b) =>
     b.addEventListener('click', () => setDate(new Date(state.date.getTime() + Number(b.dataset.step))))
@@ -1601,30 +1631,1365 @@ function setupPanel() {
 // --- ページを開いたときの説明 ---
 const GUIDE_KEY = 'browser-planetarium-hide-guide'; // 「次から表示しない」を選んだか（Canvas 版と WebGL 版で共通）
 
-function setupGuide(showNow) {
-  const guide = document.getElementById('guide');
-  const hide = document.getElementById('guide-hide');
+// 説明の枠を閉じる操作と、「次から表示しない」の保存
+function setupGuideDialog(id, key) {
+  const guide = document.getElementById(id);
+  const hide = document.getElementById(`${id}-hide`);
   try {
-    hide.checked = localStorage.getItem(GUIDE_KEY) === '1';
+    hide.checked = localStorage.getItem(key) === '1';
   } catch (e) {
     // 読み出せない環境では毎回表示する
   }
-  document.getElementById('btn-guide').addEventListener('click', () => guide.showModal());
-  document.getElementById('btn-guide-close').addEventListener('click', () => guide.close());
+  document.getElementById(`btn-${id}-close`).addEventListener('click', () => guide.close());
   // 説明の外側を押しても閉じる
   guide.addEventListener('click', (e) => {
     if (e.target === guide) guide.close();
   });
   hide.addEventListener('change', () => {
     try {
-      if (hide.checked) localStorage.setItem(GUIDE_KEY, '1');
-      else localStorage.removeItem(GUIDE_KEY);
+      if (hide.checked) localStorage.setItem(key, '1');
+      else localStorage.removeItem(key);
     } catch (e) {
       // 保存できない環境では何もしない
     }
   });
-  if (showNow && !hide.checked) guide.showModal();
 }
+
+function setupGuide(showNow) {
+  const guide = document.getElementById('guide');
+  setupGuideDialog('guide', GUIDE_KEY);
+  // 「？」は、逆行確認モードの間はそのモードの説明を出す
+  document.getElementById('btn-guide').addEventListener('click', () => (retro.on ? openRetroGuide() : guide.showModal()));
+  if (showNow && !document.getElementById('guide-hide').checked) guide.showModal();
+}
+
+// --- 逆行確認モードと画面の受け渡し ---
+//   ctx：上に重ねて描くキャンバス、point：地平座標ベクトル → 画面の [x, y]（描けない向きは null）、
+//   toRadius・toAngle：視線からの角度（度）と、画面の中心からの長さ（1 ラジアン分のピクセル数を 1 とする）の換算
+const skyCanvas = {
+  ctx: () => octx,
+  point: (e, n, u) => (toScreen(e, n, u) ? [sx, sy] : null),
+  toRadius: (deg) => Math.tan(deg * DEG),
+  toAngle: (r) => Math.atan(r) / DEG,
+};
+
+// ===== 逆行確認モード（Canvas 版と WebGL 版で同じ内容。片方を直したら、もう片方も同じに直す） =====
+//
+// 今日までの 4 年間などを 1 日単位で早送りし、惑星の通り道を星空に重ねて描く。
+// 毎日およそ 4 分ずつ早い時刻の空を描くので、星座と地面は止まって見え、惑星だけが動く。
+//
+// 描き方のちがう 2 つの版で同じものを使うため、画面との受け渡しは、このすぐ上の skyCanvas だけで行う。
+// 天体の向きは J2000 の赤道座標（星のデータと同じ）で持ち、描くときに skyCache.matrix で地平座標に直す。
+
+const DAY = 86400000; // 1 日（ミリ秒）
+const LONG_HALF = 365 * DAY; // 「約2年間」は、逆行のまん中の前後 1 年ずつ
+const RETRO_MIN = new Date(1900, 0, 1).getTime(), RETRO_MAX = new Date(2100, 11, 31).getTime();
+const COLOR_DIRECT = '127, 178, 255', COLOR_RETRO = '255, 160, 92'; // 順行（東へ進む）・逆行（西へ戻る）
+
+// synodic：逆行がめぐってくる間隔（日）、pad：「逆行の前後」で前後に付ける日数、
+// scan：逆行を探すときに調べる間隔（日）、inner：地球より内側を回る惑星か
+const RETRO_PLANETS = [
+  { id: 'Mercury', name: '水星', color: '#d8c8b0', synodic: 116, pad: 30, scan: 4, inner: true },
+  { id: 'Venus', name: '金星', color: '#fff1c2', synodic: 584, pad: 45, scan: 8, inner: true },
+  { id: 'Mars', name: '火星', color: '#ff8a5c', synodic: 780, pad: 60, scan: 10 },
+  { id: 'Jupiter', name: '木星', color: '#f3dcb5', synodic: 399, pad: 60, scan: 10 },
+  { id: 'Saturn', name: '土星', color: '#ecd59c', synodic: 378, pad: 60, scan: 10 },
+  { id: 'Uranus', name: '天王星', color: '#b5e3e8', synodic: 370, pad: 60, scan: 10 },
+  { id: 'Neptune', name: '海王星', color: '#9fb8ff', synodic: 367.5, pad: 60, scan: 10 },
+];
+
+const RETRO_SPEEDS = [
+  { value: 'auto', label: 'おまかせ' },
+  { value: 1, label: '1日/秒' },
+  { value: 5, label: '5日/秒' },
+  { value: 10, label: '10日/秒' },
+  { value: 30, label: '30日/秒' },
+  { value: -10, label: '逆再生' },
+];
+
+const retro = {
+  on: false,
+  planet: RETRO_PLANETS[2],
+  t: 0, // 表示している日（ミリ秒）
+  lst: 0, // 描いている空の恒星時（度）。この値の赤経の星が真南に来る
+  range: 'four', // 見る期間：'four' = 過去4年間、'long' = 逆行の前後 1 年ずつ、'near' = 逆行の前後
+  episode: null, // 選んでいる逆行 { start, end, width }。'four' では、表示している日にいちばん近い逆行
+  baseLon: 0, // 仕組みの図の向きの基準
+  win: { start: 0, end: 1 }, // 表示する期間（ミリ秒）
+  track: { samples: [], episodes: [], j2000: null, hor: null, key: '' }, // 期間の中の、1 日ごとの惑星の位置
+  playing: false,
+  speed: 'auto', // 1 秒で進める日数。'auto' は逆行のところだけゆっくり
+  connect: true, // 1 日ごとの点を線で結ぶか
+  follow: true, // 惑星が画面から出ないように向きを合わせるか
+  zoomed: false, // 自分で拡大・縮小したか
+  fitted: 1, // 画面に合わせたときの拡大率（ピクセル / ラジアン）
+  scrubbing: false, // つまみを動かしている最中か
+  listShift: 0, // 一覧を過去・未来へずらした回数
+  saved: null, // モードに入る前の日時・速さ・向き
+};
+
+// --- 小さな道具 ---
+const byId = (id) => document.getElementById(id);
+
+// 角度の差を -180〜180 度にそろえる
+function wrap180(x) {
+  return norm360(x + 180) - 180;
+}
+
+function dayStart(t) {
+  const d = new Date(t);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+function dayText(t) {
+  const d = new Date(t);
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+// 期間。同じ年なら、終わりの年は省く
+function periodText(a, b) {
+  const x = new Date(a), y = new Date(b);
+  return `${dayText(a)}〜${x.getFullYear() === y.getFullYear() ? `${y.getMonth() + 1}月${y.getDate()}日` : dayText(b)}`;
+}
+
+// --- 惑星の位置と、逆行の期間 ---
+
+// 地球から見た向き（J2000 赤道座標の単位ベクトル）
+function planetDirection(id, t) {
+  const v = Astronomy.GeoVector(id, new Date(t), true), len = Math.hypot(v.x, v.y, v.z);
+  return [v.x / len, v.y / len, v.z / len];
+}
+
+const raOf = (v) => norm360(Math.atan2(v[1], v[0]) / DEG);
+
+// 赤道座標 → 黄道座標（どちらも J2000）
+const COS_E = Math.cos(23.4392911 * DEG), SIN_E = Math.sin(23.4392911 * DEG);
+const toEcliptic = ([x, y, z]) => [x, y * COS_E + z * SIN_E, -y * SIN_E + z * COS_E];
+const eclipticLon = (v) => {
+  const [x, y] = toEcliptic(v);
+  return norm360(Math.atan2(y, x) / DEG);
+};
+
+// その日の春分点から測った黄経（度）。逆行の始まりと終わりを決めるのに使う
+function apparentLongitude(id, t) {
+  return Astronomy.Ecliptic(Astronomy.GeoVector(id, new Date(t), true)).elon;
+}
+
+// 1 日に動く黄経（度）。負なら逆行
+function dailyMotion(id, t) {
+  return wrap180(apparentLongitude(id, t + DAY / 2) - apparentLongitude(id, t - DAY / 2));
+}
+
+// from〜to にかかる逆行をすべて求める。黄経の動きの向きが変わる時刻（留）を二分法で絞り込む
+function computeEpisodes({ id, scan }, from, to) {
+  const list = [];
+  let start = null;
+  // 端で途中から始まる逆行を取りこぼさないよう、前後に 200 日広げて調べる
+  let t = from - 200 * DAY, rate = dailyMotion(id, t);
+  while (t < to + 200 * DAY) {
+    const next = t + scan * DAY, nextRate = dailyMotion(id, next);
+    if (rate > 0 !== nextRate > 0) {
+      let a = t, b = next;
+      for (let i = 0; i < 24; i++) {
+        const m = (a + b) / 2;
+        if (dailyMotion(id, m) > 0 === rate > 0) a = m;
+        else b = m;
+      }
+      if (nextRate <= 0) {
+        start = a;
+      } else if (start !== null) {
+        list.push({ start, end: a, width: norm360(apparentLongitude(id, start) - apparentLongitude(id, a)) });
+        start = null;
+      }
+    }
+    t = next;
+    rate = nextRate;
+  }
+  return list.filter((e) => e.end >= from && e.start <= to);
+}
+
+const episodeCache = {}; // 一度調べた範囲は覚えておく
+
+function episodesIn(planet, from, to) {
+  let c = episodeCache[planet.id];
+  if (!c || from < c.from || to > c.to) {
+    const extra = Math.max(3 * 365, planet.synodic * 5) * DAY;
+    c = { from: from - extra, to: to + extra };
+    c.list = computeEpisodes(planet, c.from, c.to);
+    episodeCache[planet.id] = c;
+  }
+  return c.list.filter((e) => e.end >= from && e.start <= to);
+}
+
+const middleOf = (e) => (e.start + e.end) / 2;
+const daysFrom = (e, t) => Math.max(e.start - t, t - e.end, 0) / DAY; // 逆行の期間から何日離れているか（期間の中なら 0）
+const nearestOf = (list, t) => list.reduce((a, b) => (daysFrom(b, t) < daysFrom(a, t) ? b : a));
+
+function nearestEpisode(planet, t) {
+  const span = planet.synodic * 1.5 * DAY;
+  return episodesIn(planet, t - span, t + span).reduce((a, b) => (Math.abs(middleOf(b) - t) < Math.abs(middleOf(a) - t) ? b : a));
+}
+
+// 今日までに終わった、いちばん新しい逆行
+function lastFinishedEpisode(planet) {
+  const now = Date.now();
+  return episodesIn(planet, now - planet.synodic * 2 * DAY, now).filter((e) => e.end <= now).pop();
+}
+
+// 前後 1 年を付けても、扱う範囲（1900〜2100 年）に収まる逆行か
+const episodeInRange = (e) => e.start - LONG_HALF > RETRO_MIN && e.end + LONG_HALF < RETRO_MAX;
+
+// 1 つ前（dir = -1）・1 つ次（dir = 1）の逆行。範囲の外なら null
+function neighborEpisode(dir) {
+  const e = retro.episode, span = retro.planet.synodic * 1.5 * DAY;
+  const list = episodesIn(retro.planet, e.start - span, e.end + span);
+  const next = dir < 0 ? list.filter((x) => x.end < e.start).pop() : list.find((x) => x.start > e.end);
+  return next && episodeInRange(next) ? next : null;
+}
+
+// 「過去4年間」：今日から 4 年ずつさかのぼった区切り。
+// 0 番が今日までの 4 年間、1 番がその前の 4 年間、-1 番が今日からの 4 年間
+const TODAY = dayStart(Date.now());
+
+function fourYearsBound(k) {
+  const d = new Date(TODAY);
+  return new Date(d.getFullYear() - 4 * k, d.getMonth(), d.getDate()).getTime();
+}
+
+function fourYearsOf(t) {
+  let k = 0;
+  while (t - DAY <= fourYearsBound(k + 1)) k++;
+  while (t - DAY > fourYearsBound(k)) k--;
+  return k;
+}
+
+// 始まりが逆行の途中に当たるときは、その逆行も初めから見られるように少し前から始める
+function fourYearsWindow(planet, k) {
+  const start = fourYearsBound(k + 1), cut = episodesIn(planet, start, start)[0];
+  return { start: cut ? cut.start - 30 * DAY : start, end: fourYearsBound(k) };
+}
+
+const isRetroAt = (t) => retro.track.episodes.some((e) => t >= e.start && t <= e.end);
+
+// 期間の中の、1 日ごとの惑星の位置を求めておく
+//   retro はこの点から次の点までが逆行か、day は 1 日ごとの点の番号（留の時刻に足した点は -1）
+function buildTrack() {
+  const { start, end } = retro.win, { id } = retro.planet, { track } = retro;
+  track.episodes = episodesIn(retro.planet, start, end).map((e) => ({ ...e, midLon: eclipticLon(planetDirection(id, middleOf(e))) }));
+  const points = [];
+  for (let k = 0, t = start; t <= end; k++, t += DAY) points.push({ t, day: k });
+  for (const e of track.episodes) for (const t of [e.start, e.end]) if (t > start && t < end) points.push({ t, day: -1 });
+  points.sort((a, b) => a.t - b.t);
+  track.samples = points.map(({ t, day }, i) => {
+    const v = planetDirection(id, t), d = new Date(t + DAY / 24);
+    const next = i + 1 < points.length ? points[i + 1].t : t;
+    return { t, day, v, lon: eclipticLon(v), retro: isRetroAt((t + next) / 2), month: day >= 0 && d.getDate() === 1 ? d : null };
+  });
+  track.j2000 = new Float32Array(points.length * 3);
+  track.samples.forEach((s, i) => track.j2000.set(s.v, i * 3));
+  track.hor = new Float32Array(track.j2000.length);
+  track.key = '';
+}
+
+// 今の様子：'direct' = 順行、'retro' = 逆行、'turning'・'returning' = 逆行の始まり・終わりの前後（留）
+function phaseAt(t) {
+  for (const e of retro.track.episodes) {
+    const near = clamp((e.end - e.start) * 0.04, DAY, 5 * DAY); // 「留」とみなす日数
+    if (Math.abs(t - e.start) <= near) return { kind: 'turning', episode: e };
+    if (Math.abs(t - e.end) <= near) return { kind: 'returning', episode: e };
+    if (t > e.start && t < e.end) return { kind: 'retro', episode: e };
+  }
+  return { kind: 'direct', episode: null };
+}
+
+// --- 空の向き ---
+
+// 計算に使う経度。モードの間は、恒星時が retro.lst になる経度にずらして、狙った向きの空を描く
+//   （同じ瞬間に、その経度の場所から見た空は、実際の場所で少しちがう時刻に見る空と同じになる）
+function skyLongitude() {
+  return retro.on ? wrap180(retro.lst - gmstDeg(julianDay(state.date))) : state.lon;
+}
+
+// 空の色を付けるか。モードの間は、昼間でも星が見えるように付けない
+const showsSkyColor = () => state.show.atmosphere && !retro.on;
+
+// モードの間は描かない天体。月は速く動きすぎてちらつき、選んだ惑星は通り道と一緒に描く
+const hiddenInRetro = (id) => retro.on && (id === 'Moon' || id === retro.planet.id);
+
+// 描いている空が、実際の場所で見える時刻。t の前後 12 時間から選ぶ
+function clockForSky(t) {
+  return t + (wrap180(retro.lst - gmstDeg(julianDay(new Date(t))) - state.lon) / 360.9856) * DAY;
+}
+
+// 惑星がいちばん高くなる向き。北半球では南、南半球では北
+const facingAz = () => (state.lat >= 0 ? 180 : 0);
+
+// その向きを向いた画面で、真ん中から angle 度ずれた惑星がどの高さに見えるか（度。真上をこえると 90 より大きい）
+function heightFacing(v, angle) {
+  const p = state.lat * DEG, cosD = Math.hypot(v[0], v[1]) * Math.cos(angle * DEG);
+  const up = Math.sin(p) * v[2] + Math.cos(p) * cosD, south = Math.sin(p) * cosD - Math.cos(p) * v[2];
+  return Math.atan2(up, state.lat >= 0 ? south : -south) / DEG;
+}
+
+// 惑星が真ん中から何度離れたら空を回すか
+const turnLimit = () => (retro.range === 'near' ? 60 : clamp(((freeArea.width / retro.fitted) * 0.17) / DEG, 1, 20));
+
+// 選んだ惑星（逆行の前後だけを見るときは、通り道のまん中）が真南（真北）に来るように、空の向きを決める
+function alignSky() {
+  retro.lst = raOf(planetDirection(retro.planet.id, retro.range === 'near' ? middleOf(retro.episode) : retro.t));
+}
+
+// 場所が変わったときに、空と見る向きを合わせ直す（setLocation から呼ばれる）
+function turnRetroSky() {
+  alignSky();
+  resetRetroView();
+}
+
+// 惑星が離れすぎたら、その分だけ空を回す。それまでは回さないので、逆行の間は星座が止まって見える
+function followSky() {
+  const ra = raOf(planetDirection(retro.planet.id, retro.t)), limit = turnLimit(), angle = wrap180(retro.lst - ra);
+  if (Math.abs(angle) > limit) retro.lst = norm360(ra + Math.sign(angle) * limit);
+}
+
+// --- 見る向きと大きさ ---
+
+// 設定パネル・図・時間のバーに隠れない範囲
+const freeArea = { left: 0, right: 1, top: 0, bottom: 1, width: 1, height: 1, middle: 0, boxes: [] };
+let shownBar = 0;
+
+function layoutRetro() {
+  if (!retro.on) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  const barTop = byId('retro-bar').getBoundingClientRect().top, bar = Math.ceil(h - barTop);
+  if (bar !== shownBar) document.documentElement.style.setProperty('--retro-bar', `${(shownBar = bar)}px`);
+  const status = byId('status').getBoundingClientRect(), box = byId('retro-diagram');
+  const portrait = window.matchMedia('(max-width: 700px) and (orientation: portrait)').matches;
+  box.style.top = portrait ? '' : `${Math.round(status.bottom + 8)}px`;
+  box.style.maxHeight = portrait ? '' : `${Math.round(barTop - status.bottom - 16)}px`; // 入りきらない分は、中だけをスクロールする
+  const diagram = box.getBoundingClientRect();
+  if (portrait) {
+    Object.assign(freeArea, { left: 0, right: w, top: status.bottom, bottom: Math.max(diagram.top, status.bottom + 80) });
+  } else {
+    Object.assign(freeArea, { left: Math.max(status.right, diagram.right) + 4, right: w - 30, top: 48, bottom: barTop });
+    const open = byId('panel').classList.contains('open') ? w - 298 - 30 : freeArea.right;
+    if (open - freeArea.left > 260) freeArea.right = open;
+  }
+  // 画面の中心から左右に同じだけ使える幅
+  freeArea.width = 2 * Math.max(Math.min(w / 2 - freeArea.left, freeArea.right - w / 2), 90);
+  freeArea.height = freeArea.bottom - freeArea.top;
+  freeArea.middle = (freeArea.top + freeArea.bottom) / 2;
+  freeArea.boxes = [status, diagram]; // 方角の文字が隠れるところ
+  if (byId('panel').classList.contains('open')) freeArea.boxes.push({ left: w - 298 - 28, right: w, top: 0, bottom: h });
+  diagramSize = byId('retro-diagram-body').hidden ? 0 : byId('retro-orbit').clientWidth;
+  const canvasSize = Math.round(diagramSize * dpr);
+  if (byId('retro-orbit').width !== canvasSize) byId('retro-orbit').width = byId('retro-orbit').height = canvasSize;
+  byId('btn-retro-follow').style.top = `${freeArea.top + 8}px`;
+  if (retro.episode && !retro.zoomed) fitRetro();
+  requestRender();
+}
+
+const shortHalf = () => Math.min(window.innerWidth, window.innerHeight) / 2;
+const skyScale = () => shortHalf() / skyCanvas.toRadius(state.view.fov / 2); // 画面の中心での、1 ラジアンのピクセル数
+// 画面の中心から上に y ピクセル離れたところが、中心より何度高いか（下なら負）
+const angleUp = (y, scale) => skyCanvas.toAngle(y / scale);
+const HORIZON_ROOM = 28, TOP_ROOM = 40; // 地平線の下（方角の文字）と、惑星の上にあける余白（ピクセル）
+
+// 通り道が入る範囲（黄経・黄緯）
+function trackBounds() {
+  let x = 0, last = null, minX = 0, maxX = 0, minY = 90, maxY = -90;
+  for (const { v, lon } of retro.track.samples) {
+    if (last !== null) x += wrap180(lon - last); // 1 周をこえて動く惑星もあるので、少しずつの動きを足していく
+    last = lon;
+    const y = Math.asin(toEcliptic(v)[2]) / DEG;
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  return { width: maxX - minX, height: maxY - minY, middle: (minX + maxX) / 2 };
+}
+
+// 通り道や地平線が画面に入る大きさにする
+function fitRetro() {
+  const { width: w, height: h } = freeArea, cy = window.innerHeight / 2, { track } = retro;
+  let scale;
+  if (retro.range === 'near') {
+    const b = trackBounds(); // 地上から見ると通り道がななめになるので、縦にも広がりを足す
+    scale = Math.min(w / (clamp(b.width * 1.3, 4, 110) * DEG), h / (clamp((b.width * 0.45 + b.height) * 1.4, 4, 110) * DEG));
+  } else {
+    // 地平線から、惑星がいちばん高くなるところまでを入れる
+    const top = Math.max(...track.samples.map((s) => heightFacing(s.v, 15)));
+    let lo = 20, hi = 20000;
+    for (let i = 0; i < 40; i++) {
+      const s = Math.sqrt(lo * hi);
+      if (angleUp(cy - freeArea.top - TOP_ROOM, s) + angleUp(freeArea.bottom - HORIZON_ROOM - cy, s) > top) lo = s;
+      else hi = s;
+    }
+    // 逆行の輪が小さくなりすぎるときは、拡大を優先する
+    const width = track.episodes.reduce((sum, e) => sum + e.width, 0) / track.episodes.length;
+    scale = Math.max(Math.min(lo, w / (60 * DEG)), clamp(Math.min(w, h) * 0.2, 50, 90) / (width * DEG));
+  }
+  state.view.fov = clamp(2 * skyCanvas.toAngle(shortHalf() / scale), VIEW_LIMITS.minFov, VIEW_LIMITS.maxFov);
+  retro.fitted = skyScale();
+}
+
+// J2000 の向き → 今描いている空での高度・方位
+const horOut = new Float32Array(3);
+
+function altAzNow(v) {
+  transformToHorizon(skyCache.matrix, new Float32Array(v), horOut);
+  return vecToAltAz(horOut[0], horOut[1], horOut[2]);
+}
+
+// 惑星が見える向きに視線を合わせる。できるだけ地平線を入れ、逆行の間は動かさない。
+// 拡大するほど惑星をまん中に近づけ、引くほど真上に近づけて、最後は空全体が見えるようにする
+function lookAtPlanet() {
+  const scale = skyScale(), cy = window.innerHeight / 2, { t, track } = retro, v = state.view;
+  const zoomedIn = scale > retro.fitted * 1.001, near = retro.range === 'near';
+  const lowest = Math.min(angleUp(freeArea.bottom - HORIZON_ROOM - cy, scale), 88); // 地平線が画面の下に来る向き
+  const planet = planetDirection(retro.planet.id, t);
+  v.az = facingAz();
+  if (near) {
+    const middle = altAzNow(track.samples[Math.floor(track.samples.length / 2)].v);
+    v.az = middle.az;
+    v.alt = Math.max(lowest, middle.alt - angleUp(cy - freeArea.middle, scale));
+  } else {
+    const y = lerp(freeArea.middle, freeArea.top + TOP_ROOM, Math.min(1, retro.fitted / scale)); // 惑星を置く高さ
+    const altFor = (dir) => Math.max(lowest, heightFacing(dir, turnLimit()) - angleUp(cy - y, scale));
+    const e = nearestOf(track.episodes, t);
+    const still = Math.max(lowest, ...track.samples.filter((s) => s.t >= e.start && s.t <= e.end).map((s) => altFor(s.v)));
+    const u = clamp(daysFrom(e, t) / 25, 0, 1);
+    v.alt = lerp(still, altFor(planet), u * u * (3 - 2 * u));
+  }
+  if (zoomedIn) {
+    // 拡大しているときは、惑星が画面の中ほどから出ない分だけ動かす
+    const p = altAzNow(planet), shrink = Math.max(Math.cos(p.alt * DEG), 0.1); // 真上に近いほど、方位の 1 度がせまくなる
+    const limX = angleUp(freeArea.width * 0.22, scale), dx = wrap180(p.az - v.az) * shrink;
+    if (Math.abs(dx) > limX) v.az = norm360(p.az - (Math.sign(dx) * limX) / shrink);
+    const room = freeArea.height * 0.22;
+    v.alt = clamp(v.alt, p.alt - angleUp(cy - freeArea.middle + room, scale), p.alt - angleUp(cy - freeArea.middle - room, scale));
+  }
+  v.alt = clamp(v.alt, VIEW_LIMITS.minAlt, VIEW_LIMITS.maxAlt);
+}
+
+function resetRetroView() {
+  retro.follow = true;
+  retro.zoomed = false;
+  byId('btn-retro-follow').hidden = true;
+  fitRetro();
+}
+
+// ドラッグや拡大で、利用者が向きを変えたとき（setView から呼ばれる）
+function retroViewMoved(turned) {
+  if (!turned) {
+    retro.zoomed = true;
+    return;
+  }
+  retro.follow = false;
+  const b = byId('btn-retro-follow');
+  setText(b, `${retro.planet.name}を追う`);
+  b.hidden = false;
+}
+
+// --- 時間を進める ---
+
+// 今の速さ（1 秒で進める日数）。「おまかせ」は、逆行に近づくほどゆっくりにする
+function retroSpeedAt(t) {
+  if (retro.speed !== 'auto') return retro.speed;
+  const FAST = retro.range === 'four' ? 25 : 15;
+  let speed = FAST;
+  for (const e of retro.track.episodes) {
+    const length = (e.end - e.start) / DAY;
+    const u = clamp((daysFrom(e, t) - length * 0.15) / 30, 0, 1);
+    speed = Math.min(speed, lerp(clamp(length / 14, 4, 10), FAST, u * u * (3 - 2 * u)));
+  }
+  return speed;
+}
+
+let retroFrameTime = 0;
+
+// モードの間の 1 コマ（frame から呼ばれる）
+function retroFrame(now) {
+  // 別のタブから戻ったときに一気に飛ばないよう、1 回に進めるのは 0.1 秒分まで
+  const dt = retroFrameTime ? Math.min(now - retroFrameTime, 100) / 1000 : 0;
+  retroFrameTime = retro.playing ? now : 0;
+  if (retro.playing && !retro.scrubbing) advanceRetro(dt);
+  prepareRetroSky();
+  render();
+  if (retro.playing) requestRender();
+}
+
+function prepareRetroSky() {
+  updateFocus();
+  followSky();
+  state.date = new Date(retro.t);
+  updateSkyPositions();
+  if (retro.follow) lookAtPlanet();
+}
+
+function advanceRetro(seconds) {
+  const { start, end } = retro.win, speed = retroSpeedAt(retro.t);
+  retro.t += speed * seconds * DAY;
+  if (speed > 0 && retro.t >= end) {
+    retro.t = end;
+    playRetro(false);
+    const reached = end === TODAY ? '今日まで来ました。' : 'この期間の終わりまで来ました。';
+    showRetroToast(neighborEpisode(-1) ? `${reached}「前の逆行」で、さらに過去へさかのぼれます。` : reached);
+  } else if (speed < 0 && retro.t <= start) {
+    retro.t = start;
+    playRetro(false);
+    showRetroToast('この期間のはじめまでさかのぼりました。');
+  }
+}
+
+function playRetro(on) {
+  retro.playing = on;
+  retroFrameTime = 0;
+  if (on) byId('retro-toast').hidden = true;
+  setText(byId('retro-play-icon'), on ? '❚❚' : '▶');
+  setText(byId('retro-play-label'), on ? '停止' : '再生');
+  requestRender();
+}
+
+function toggleRetroPlay() {
+  if (retro.playing) return playRetro(false);
+  // 端まで来ているときは、反対の端から始める
+  if (retro.speed < 0) {
+    if (retro.t <= retro.win.start) retro.t = retro.win.end;
+  } else if (retro.t >= retro.win.end) {
+    retro.t = retro.win.start;
+  }
+  playRetro(true);
+}
+
+function playRetroFrom(t) {
+  if (retro.speed < 0) setRetroSpeed('auto'); // 逆再生のままだと、始まったとたんに終わってしまう
+  retro.t = t;
+  alignSky();
+  resetRetroView();
+  playRetro(true);
+}
+
+function setRetroSpeed(value) {
+  retro.speed = value;
+  setText(byId('retro-speed-text'), RETRO_SPEEDS.find((s) => s.value === value).label);
+  document.querySelectorAll('#retro-speed-menu li').forEach((li, i) => li.setAttribute('aria-selected', String(RETRO_SPEEDS[i].value === value)));
+}
+
+let toastTimer = 0;
+
+function showRetroToast(text) {
+  const el = byId('retro-toast');
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), 7000);
+}
+
+// --- 逆行と期間を選ぶ ---
+
+// 選んだ逆行に合わせて、表示する期間を決める。at を渡すと、その日時が必ず入るようにする
+function selectEpisode(e, at) {
+  const { planet, range } = retro;
+  retro.episode = e;
+  retro.baseLon = eclipticLon(planetDirection(planet.id, middleOf(e)));
+  let start = range === 'long' ? middleOf(e) - LONG_HALF : e.start - planet.pad * DAY;
+  let end = range === 'long' ? middleOf(e) + LONG_HALF : e.end + planet.pad * DAY;
+  if (range === 'four') {
+    // 選んだ逆行が入る 4 年間。日付を指定されて、そこに入らないときは、その日付が入る 4 年間
+    ({ start, end } = fourYearsWindow(planet, fourYearsOf(e.end)));
+    if (at < start || at > end + DAY) ({ start, end } = fourYearsWindow(planet, fourYearsOf(at)));
+  } else if (at !== undefined) {
+    start = Math.min(start, at - 10 * DAY);
+    end = Math.max(end, at + 10 * DAY);
+  }
+  retro.win = { start: dayStart(start), end: dayStart(end) };
+  retro.t = clamp(at !== undefined ? at : start, retro.win.start, retro.win.end);
+  buildTrack();
+  alignSky();
+  resetRetroView();
+  syncEpisode();
+  requestRender();
+}
+
+// 選んだ逆行を、始まる少し前から再生する
+function playEpisode(e) {
+  selectEpisode(e);
+  playRetroFrom(retro.range === 'four' ? Math.max(retro.win.start, e.start - retro.planet.pad * DAY) : retro.win.start);
+}
+
+// 「過去4年間」では、時間が進むのに合わせて、選んでいる逆行をいちばん近いものに替えていく。
+// 期間の終わりで途中までしか見えない逆行は、次の 4 年間に入れるので選ばない
+function updateFocus() {
+  if (retro.range !== 'four') return;
+  const list = retro.track.episodes.filter((e) => e.end <= retro.win.end + DAY);
+  if (!list.length) return;
+  const e = nearestOf(list, retro.t);
+  if (e.start === retro.episode.start) return;
+  retro.episode = e;
+  markEpisode();
+}
+
+function selectRetroPlanet(planet) {
+  // 「過去4年間」では、同じ 4 年間のままにする
+  const near = retro.range === 'four' ? retro.win.end - planet.synodic * DAY : middleOf(retro.episode);
+  retro.planet = planet;
+  selectEpisode(nearestEpisode(planet, near));
+  syncRetroPanel();
+  playRetroFrom(retro.win.start);
+}
+
+function goToRetroDate(date) {
+  const t = clamp(date, RETRO_MIN, RETRO_MAX);
+  playRetro(false);
+  selectEpisode(nearestEpisode(retro.planet, t), t);
+}
+
+function setRetroRange(range) {
+  const { t, playing } = retro;
+  retro.range = range;
+  selectEpisode(retro.episode);
+  // 見ていた日が新しい期間にも入っていれば、その日のまま続ける
+  if (t > retro.win.start && t < retro.win.end) {
+    retro.t = t;
+    alignSky();
+  }
+  playRetro(playing);
+  syncRetroPanel();
+}
+
+// --- 通り道を描く ---
+let retroPlaced = []; // すでに置いた文字の場所
+
+// 重ならない場所を探して文字を描く。spots は [x のずれ, y のずれ, そろえ方] の候補
+function retroLabel(ctx, text, x, y, color, font, spots, must) {
+  ctx.font = font;
+  const w = ctx.measureText(text).width, h = 15;
+  let box = null;
+  for (const [dx, dy, align] of spots) {
+    const left = x + dx - (align === 'center' ? w / 2 : align === 'right' ? w : 0);
+    const b = [left - 2, y + dy - h / 2, left + w + 2, y + dy + h / 2];
+    const inside = b[0] >= freeArea.left && b[2] <= freeArea.right && b[1] >= freeArea.top && b[3] <= freeArea.bottom;
+    if (inside && !retroPlaced.some((p) => b[0] < p[2] && b[2] > p[0] && b[1] < p[3] && b[3] > p[1])) {
+      box = b;
+      break;
+    }
+    if (must && !box) box = b;
+  }
+  if (!box) return;
+  retroPlaced.push(box);
+  outlinedText(ctx, text, box[0] + 2, (box[1] + box[3]) / 2, color, 'left');
+}
+
+function outlinedText(ctx, text, x, y, color, align) {
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(2, 4, 10, 0.9)';
+  ctx.lineWidth = 3.5;
+  ctx.strokeText(text, x, y);
+  ctx.fillStyle = color;
+  ctx.fillText(text, x, y);
+}
+
+const SPOTS_AROUND = [[0, -16, 'center'], [0, 18, 'center'], [12, 0, 'left'], [-12, 0, 'right'], [0, -34, 'center'], [0, 36, 'center']];
+
+// 画面での位置 [x, y]。地平線の下か、画面の後ろなら null
+function pointOf(v) {
+  transformToHorizon(skyCache.matrix, new Float32Array(v), horOut);
+  return horOut[2] < 0 ? null : skyCanvas.point(horOut[0], horOut[1], horOut[2]);
+}
+
+function fillDot(ctx, [x, y], r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// 点を打つ間隔（日）。遠い惑星は 1 日の動きが小さく点がくっついてしまうので、間引く
+function dotInterval() {
+  const { samples } = retro.track;
+  let sum = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i].v, b = samples[i - 1].v;
+    sum += Math.acos(clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1, 1));
+  }
+  const perDay = (sum / ((retro.win.end - retro.win.start) / DAY)) * skyScale(); // 1 日に動く平均のピクセル数
+  return [1, 2, 5, 10, 30].find((n) => perDay * n >= 2.5) || 30;
+}
+
+// 星空の上に、通り道・惑星・方角を重ねる（星や星座の名前を描く前に呼ばれる）
+function drawRetro() {
+  const ctx = skyCanvas.ctx(), { t, track, planet } = retro;
+  if (track.key !== skyCache.key) {
+    transformToHorizon(skyCache.matrix, track.j2000, track.hor);
+    track.key = skyCache.key;
+  }
+  ctx.save();
+  retroPlaced = [[freeArea.left, freeArea.bottom - 26, freeArea.right, freeArea.bottom]]; // 方角の文字と重ならないように
+  const now = planetDirection(planet.id, t), p = pointOf(now);
+  if (p) retroPlaced.push([p[0] - 24, p[1] - 10, p[0] + 24, p[1] + 32]);
+  drawTrack(ctx, t, now);
+  if (p) drawRetroPlanet(ctx, t, p);
+  drawCompass(ctx);
+  ctx.restore();
+  drawDiagram(t);
+}
+
+function drawTrack(ctx, t, now) {
+  const { samples, hor } = retro.track, pad = retro.planet.pad * DAY, interval = dotInterval();
+  const e = retro.track.episodes.find((x) => x.start === retro.episode.start) || retro.episode;
+  setText(byId('retro-dot-interval'), interval === 1 ? ' 1 日ごと' : ` ${interval} 日ごと`);
+  // これからの道すじは、選んだ逆行の前後だけをうすく描く（全部描くと、線が重なって見づらい）
+  const visible = (s) => s.t <= t || (s.t >= e.start - pad && s.t <= e.end + pad);
+  const alphaOf = (s) => (s.t > t ? 0.28 : clamp(1.2 - (t - s.t) / DAY / 420, s.retro ? 0.6 : 0.25, 1)); // 古い道すじほどうすく
+  const points = samples.map((s, i) => (visible(s) && hor[i * 3 + 2] >= 0 ? skyCanvas.point(hor[i * 3], hor[i * 3 + 1], hor[i * 3 + 2]) : null));
+
+  if (retro.connect) {
+    let key = '', open = false;
+    const flush = () => {
+      if (open) ctx.stroke();
+      open = false;
+    };
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i + 1 < samples.length; i++) {
+      const s = samples[i], a = points[i];
+      const b = s.t <= t && samples[i + 1].t > t ? pointOf(now) : points[i + 1]; // 今の位置までの、最後の区間
+      if (!a || !b) {
+        flush();
+        continue;
+      }
+      const alpha = Math.round(alphaOf(s) * 10) / 10, k = `${s.retro}|${alpha}`;
+      if (k !== key || !open) {
+        flush();
+        key = k;
+        ctx.strokeStyle = `rgba(${s.retro ? COLOR_RETRO : COLOR_DIRECT}, ${alpha})`;
+        ctx.lineWidth = s.retro ? 3.5 : 2;
+        ctx.beginPath();
+        ctx.moveTo(...a);
+        open = true;
+      }
+      ctx.lineTo(...b);
+    }
+    flush();
+  }
+
+  // 1 日ごとの点
+  samples.forEach((s, i) => {
+    if (!points[i] || s.day < 0 || s.day % interval || !onScreen(...points[i], 4)) return;
+    fillDot(ctx, points[i], retro.connect ? 1.5 : 2.1, `rgba(${s.retro ? '255, 205, 165' : '205, 225, 255'}, ${alphaOf(s)})`);
+  });
+
+  // 逆行の始まりと終わり（留）。始まりは道すじの東の端、終わりは西の端になるので、名前はまずその外側に置いてみる
+  const east = state.lat >= 0 ? [-12, 0, 'right'] : [12, 0, 'left'], west = state.lat >= 0 ? [12, 0, 'left'] : [-12, 0, 'right'];
+  for (const ep of retro.track.episodes) {
+    const old = t - ep.end > 400 * DAY && ep !== e;
+    for (const [time, text, dy, beside] of [[ep.start, '逆行はじまり', -1, east], [ep.end, '逆行おわり', 1, west]]) {
+      if (old || time < retro.win.start || time > retro.win.end || (time > t && ep !== e)) continue;
+      const p = pointOf(planetDirection(retro.planet.id, time));
+      if (!p || !onScreen(...p, 0)) continue;
+      const alpha = time > t ? 0.55 : 1, d = new Date(time);
+      fillDot(ctx, p, 6, 'rgba(4, 7, 15, 0.9)');
+      fillDot(ctx, p, 5, `rgba(${COLOR_RETRO}, ${alpha})`);
+      const spots = [beside, ...[18, 36, 54, 72].flatMap((v) => [[0, dy * v, 'center'], [0, -dy * v, 'center']])];
+      retroLabel(ctx, `${text} ${d.getMonth() + 1}/${d.getDate()}`, ...p, `rgba(255, 190, 140, ${alpha})`, 'bold 12px sans-serif', spots);
+    }
+    // 1 年より前の逆行には、いつのものかだけを書く
+    const p = old && ep.start >= retro.win.start && pointOf(planetDirection(retro.planet.id, middleOf(ep)));
+    if (p && onScreen(...p, 0)) retroLabel(ctx, `${new Date(middleOf(ep)).getFullYear()}年の逆行`, ...p, 'rgba(255, 190, 140, 0.8)', '12px sans-serif', SPOTS_AROUND);
+  }
+
+  // 月の変わり目
+  let last = [-99, -99];
+  samples.forEach((s, i) => {
+    const p = points[i];
+    if (!s.month || !p || t - s.t > 400 * DAY || !onScreen(...p, 0) || Math.hypot(p[0] - last[0], p[1] - last[1]) < 16) return;
+    last = p;
+    const alpha = alphaOf(s), m = s.month.getMonth() + 1;
+    fillDot(ctx, p, 2.8, `rgba(255, 255, 255, ${alpha})`);
+    retroLabel(ctx, m === 1 ? `${s.month.getFullYear()}年1月` : `${m}月`, ...p, `rgba(200, 212, 240, ${Math.max(0.5, alpha)})`, '11px sans-serif', SPOTS_AROUND);
+  });
+}
+
+// 通り道に付けた文字と重なるか。重なる星や星座の名前は描かない（drawLabel から呼ばれる）
+function hiddenByRetro(ctx, text, x, y) {
+  if (!retro.on) return false;
+  const w = ctx.measureText(text).width, left = ctx.textAlign === 'center' ? x - w / 2 : x;
+  return retroPlaced.some((p) => left < p[2] && left + w > p[0] && y - 7 < p[3] && y + 7 > p[1]);
+}
+
+// 選んだ惑星と、動いている向きの矢印
+function drawRetroPlanet(ctx, t, [x, y]) {
+  const { id, name, color } = retro.planet, { kind } = phaseAt(t);
+  const ahead = kind === 'direct' || kind === 'retro' ? pointOf(planetDirection(id, t + DAY * 2)) : null;
+  if (ahead) {
+    const len = Math.hypot(ahead[0] - x, ahead[1] - y) || 1, ux = (ahead[0] - x) / len, uy = (ahead[1] - y) / len;
+    ctx.strokeStyle = ctx.fillStyle = `rgb(${kind === 'retro' ? COLOR_RETRO : COLOR_DIRECT})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x + ux * 14, y + uy * 14);
+    ctx.lineTo(x + ux * 34, y + uy * 34);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x + ux * 43, y + uy * 43);
+    ctx.lineTo(x + ux * 34 - uy * 6, y + uy * 34 + ux * 6);
+    ctx.lineTo(x + ux * 34 + uy * 6, y + uy * 34 - ux * 6);
+    ctx.fill();
+  }
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, 22);
+  glow.addColorStop(0, color);
+  glow.addColorStop(0.35, `${color}66`);
+  glow.addColorStop(1, `${color}00`);
+  fillDot(ctx, [x, y], 22, glow);
+  fillDot(ctx, [x, y], 7, color);
+  retroPlaced.push([x - 12, y - 10, x + 12, y + 10]);
+  retroLabel(ctx, name, x, y, color, 'bold 15px sans-serif', [[0, 24, 'center'], [0, -24, 'center']], true);
+}
+
+// 方角。地平線がバーの下に隠れたときは、バーのすぐ上に出す。画面の外にある東西南北は、端に矢印で示す
+function drawCompass(ctx) {
+  const { az, alt } = state.view, bottom = freeArea.bottom - 14, scale = skyScale();
+  const left = freeArea.left + 8, right = Math.min(freeArea.right, window.innerWidth - 30) - 8;
+  const altAt = (y) => alt - angleUp(y - window.innerHeight / 2, scale), altAtBottom = altAt(bottom);
+  const hidden = altAt(freeArea.bottom - 22) > 0.2 || !state.show.ground;
+  const write = (text, k, x, y, align) => {
+    ctx.font = k % 2 === 0 ? 'bold 16px sans-serif' : '13px sans-serif';
+    outlinedText(ctx, text, x, y, k === 0 ? 'rgba(255, 140, 130, 0.95)' : k % 2 === 0 ? 'rgba(220, 230, 255, 0.95)' : 'rgba(170, 185, 215, 0.9)', align);
+  };
+  const shown = DIRECTIONS.map((label, k) => {
+    if (hidden && (altAtBottom > 80 || Math.abs(wrap180(k * 45 - az)) > 80)) return false; // 真上をこえた反対側は出さない
+    const p = skyCanvas.point(...altAzToVec(hidden ? Math.max(altAtBottom, 0) : 0, k * 45));
+    if (!p) return false;
+    const [x] = p, y = hidden ? bottom : p[1] + 14, low = y > bottom - 22;
+    // バーのすぐ上では、端の矢印と重なる「南東」などは出さない。それより上では、ほかの枠に隠れなければ出す
+    const edge = k % 2 ? 62 : 12;
+    if (low ? x < left + edge || x > right - edge || y > freeArea.bottom : x < 10 || x > window.innerWidth - 10 || y < 10) return false;
+    if (freeArea.boxes.some((b) => x > b.left - 16 && x < b.right + 16 && y > b.top - 8 && y < b.bottom + 8)) return false;
+    write(label, k, x, y, 'center');
+    return true;
+  });
+  const outside = [0, 2, 4, 6].filter((k) => !shown[k]).map((k) => ({ k, turn: wrap180(k * 45 - az) })).filter((d) => Math.abs(d.turn) < 135);
+  const toLeft = outside.filter((d) => d.turn < 0).sort((a, b) => b.turn - a.turn)[0];
+  const toRight = outside.filter((d) => d.turn > 0).sort((a, b) => a.turn - b.turn)[0];
+  if (toLeft) write(`← ${DIRECTIONS[toLeft.k]}`, toLeft.k, left, bottom, 'left');
+  if (toRight) write(`${DIRECTIONS[toRight.k]} →`, toRight.k, right, bottom, 'right');
+}
+
+// --- 仕組みの図（太陽系を北から見下ろした図） ---
+// 中心が太陽、外側の輪が星空。北から見るので、惑星はどれも反時計回りに動く。
+// 星空は本当は限りなく遠いが、図では近くに描くしかない。まっすぐ延ばした線の先では
+// 見える向きが正しく表せないので、惑星から輪までは、正しい向きの点へ曲げてつなぐ。
+let diagramSize = 0; // 図の一辺（ピクセル）。閉じているときは 0
+const orbitCache = {};
+
+// 太陽から見た位置（黄道面に投影、天文単位）
+function helioXY(id, t) {
+  const v = Astronomy.HelioVector(id, new Date(t));
+  return toEcliptic([v.x, v.y, v.z]);
+}
+
+// 1 周分の軌道。大きい軌道は、図に入るように半径 4 天文単位まで縮める
+function orbitShape(id) {
+  if (!orbitCache[id]) {
+    const period = Astronomy.PlanetOrbitalPeriod(id) * DAY, t0 = Date.UTC(2000, 0, 1);
+    const points = Array.from({ length: 121 }, (_, k) => helioXY(id, t0 + (period * k) / 120));
+    const radii = points.map(([x, y]) => Math.hypot(x, y));
+    orbitCache[id] = { points, max: Math.max(...radii), shrink: Math.min(1, (4 * radii.length) / radii.reduce((a, b) => a + b)) };
+  }
+  return orbitCache[id];
+}
+
+// 図の真上にする黄経。逆行の間は動かさず、次の逆行までの間に少しずつ回して向きを合わせる
+function diagramLon(t) {
+  // 水星は逆行が年に 3 回あり、合わせると地球が止まって見えるほど回ってしまうので、固定する
+  if (retro.planet.id === 'Mercury') return retro.baseLon;
+  const { episodes } = retro.track, before = episodes.filter((e) => e.start <= t).pop(), after = episodes.find((e) => e.start > t);
+  if (!before || !after) return (before || after).midLon;
+  const u = clamp((t - before.end) / (after.start - before.end), 0, 1);
+  return before.midLon + wrap180(after.midLon - before.midLon) * u * u * (3 - 2 * u);
+}
+
+function drawDiagram(t) {
+  if (!diagramSize) return;
+  const ctx = byId('retro-orbit').getContext('2d');
+  const size = diagramSize, c = size / 2, small = size < 200, { id, name, color } = retro.planet;
+  const ring = size * 0.385, outer = size * 0.49;
+  const earthOrbit = orbitShape('Earth'), planetOrbit = orbitShape(id);
+  const scale = (ring * 0.62) / Math.max(earthOrbit.max, planetOrbit.max * planetOrbit.shrink);
+  const turn = (90 - diagramLon(t)) * DEG, cosT = Math.cos(turn), sinT = Math.sin(turn);
+  const place = ([x, y], k) => [c + (x * cosT - y * sinT) * scale * k, c - (x * sinT + y * cosT) * scale * k];
+  const earthAt = (time) => place(helioXY('Earth', time), 1), planetAt = (time) => place(helioXY(id, time), planetOrbit.shrink);
+  const onRing = (lon, r) => [c + r * Math.cos(lon * DEG + turn), c - r * Math.sin(lon * DEG + turn)];
+  const line = (points) => {
+    ctx.beginPath();
+    points.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.stroke();
+  };
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+  // 星空の輪と軌道
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(150, 175, 235, 0.45)';
+  ctx.beginPath();
+  ctx.arc(c, c, ring, 0, Math.PI * 2);
+  ctx.stroke();
+  for (let k = 0; k < 40; k++) fillDot(ctx, onRing(k * 9 + ((k * 37) % 7), ring + 2 + ((k * 53) % 10) * (outer - ring - 2) * 0.1), 0.7, 'rgba(200, 215, 255, 0.5)');
+  ctx.strokeStyle = 'rgba(160, 175, 215, 0.4)';
+  line(earthOrbit.points.map((p) => place(p, 1)));
+  line(planetOrbit.points.map((p) => place(p, planetOrbit.shrink)));
+
+  // 地球から見た向きの線
+  const drawSight = (time, alpha, current) => {
+    const e = earthAt(time), p = planetAt(time), q = onRing(eclipticLon(planetDirection(id, time)), ring);
+    const d = Math.hypot(p[0] - e[0], p[1] - e[1]) || 1, rest = Math.hypot(q[0] - p[0], q[1] - p[1]) * 0.4;
+    const ux = (p[0] - e[0]) / d, uy = (p[1] - e[1]) / d;
+    ctx.strokeStyle = `rgba(${isRetroAt(time) ? COLOR_RETRO : COLOR_DIRECT}, ${alpha})`;
+    ctx.lineWidth = current ? 2 : 1;
+    line([e, p]);
+    if (current) ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(...p);
+    ctx.bezierCurveTo(p[0] + ux * rest, p[1] + uy * rest, q[0] - ((q[0] - c) / ring) * rest, q[1] - ((q[1] - c) / ring) * rest, ...q);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    return { e, p };
+  };
+  const gap = ({ Mercury: 4, Venus: 8, Mars: 10 }[id] || 15) * DAY, first = Math.max(retro.win.start, t - gap * 8);
+  for (let time = Math.ceil(first / gap) * gap; time < t; time += gap) drawSight(time, 0.1 + 0.3 * (1 - (t - time) / (gap * 9)), false);
+
+  // 最近の動き（地球と惑星）
+  ctx.lineCap = 'round';
+  ctx.lineWidth = small ? 2 : 3;
+  for (const [at, rgb] of [[earthAt, '130, 200, 255'], [planetAt, '255, 235, 210']]) {
+    let from = at(first);
+    for (let k = 1; k <= 16; k++) {
+      const to = at(lerp(first, t, k / 16));
+      ctx.strokeStyle = `rgba(${rgb}, ${0.05 + 0.75 * (k / 16)})`;
+      line([from, to]);
+      from = to;
+    }
+  }
+
+  // 輪の外に、見える向きの移り変わりを描く。新しいほど外側にずらし、行って戻る形を見えるようにする
+  const span = Math.max((retro.episode.end - retro.episode.start) * 2.4, 60 * DAY);
+  ctx.lineWidth = small ? 2 : 2.5;
+  let prev = null;
+  for (const s of retro.track.samples) {
+    if (s.t < t - span) continue;
+    const last = s.t > t, time = last ? t : s.t;
+    const point = onRing(last ? eclipticLon(planetDirection(id, t)) : s.lon, lerp(ring + 3, outer - 3, 1 - (t - time) / span));
+    if (prev) {
+      ctx.strokeStyle = `rgb(${prev.retro ? COLOR_RETRO : COLOR_DIRECT})`;
+      line([prev.point, point]);
+    }
+    prev = { point, retro: s.retro };
+    if (last) break;
+  }
+  ctx.lineCap = 'butt';
+
+  const { e, p } = drawSight(t, 1, true);
+  if (prev) fillDot(ctx, prev.point, small ? 2.5 : 3.5, color);
+  fillDot(ctx, [c, c], small ? 3.5 : 6, '#ffe48a');
+  fillDot(ctx, e, small ? 3.5 : 5, '#6db8ff');
+  fillDot(ctx, p, small ? 3.5 : 5, color);
+
+  // 名前は、視線と直角の向きにずらして置く。太陽は、左右のうち惑星から遠いほうにする
+  ctx.font = `${small ? 10 : 12}px sans-serif`;
+  const dx = p[0] - e[0], dy = p[1] - e[1], len = Math.hypot(dx, dy) || 1, side = small ? 15 : 20;
+  outlinedText(ctx, '地球', e[0] - (dy / len) * side, e[1] + (dx / len) * (side - 6), '#a8d6ff', 'center');
+  outlinedText(ctx, name, p[0] + (dy / len) * side, p[1] - (dx / len) * (side - 6), color, 'center');
+  if (!small) {
+    const sx = (dy / len) * 22, sy = (-dx / len) * 16;
+    const sign = Math.hypot(c + sx - p[0], c + sy - p[1]) > Math.hypot(c - sx - p[0], c - sy - p[1]) ? 1 : -1;
+    outlinedText(ctx, '太陽', c + sx * sign, c + sy * sign, '#ffe9a8', 'center');
+    outlinedText(ctx, '星空（はるか遠く）', c, c + ring - 11, 'rgba(180, 200, 245, 0.85)', 'center');
+  }
+}
+
+// --- 画面の文字 ---
+
+function diagramText(kind) {
+  const { name, inner } = retro.planet, north = state.lat >= 0;
+  const east = north ? '東（左）' : '東（右）', west = north ? '西（右）' : '西（左）';
+  switch (kind) {
+    case 'retro': return `内側を速く回る${inner ? `${name}が、地球` : `地球が、外側の${name}`}を追い越しています。そのため${name}は、${west}へ戻って見えます。本当に後ろへ動いているわけではありません。`;
+    case 'turning': return `${inner ? `${name}が地球` : `地球が${name}`}に追いついてきました。星空ではほとんど止まって見えます（「留」といいます）。このあと${west}へ戻りはじめます。`;
+    case 'returning': return `追い越しが終わるころです。星空ではほとんど止まって見えます（「留」といいます）。このあと、また${east}へ進みます。`;
+    default: return `地球も${name}も、太陽のまわりを同じ向きに回っています。${name}は、星空を${east}へ進んで見えます。`;
+  }
+}
+
+// モードの間の、画面上部の情報（updateStatus から呼ばれる）
+function updateRetroStatus() {
+  const { t, planet, win } = retro, { name, id } = planet, { kind, episode: e } = phaseAt(t);
+  setText(byId('status-time'), `${dayText(t)}　${state.placeName}`);
+  const phase = byId('status-view');
+  if (kind === 'retro') {
+    const total = Math.round((e.end - e.start) / DAY);
+    setText(phase, `${name}は逆行中（${Math.min(Math.floor((t - e.start) / DAY) + 1, total)}日目／${total}日間）`);
+  } else {
+    setText(phase, kind === 'direct' ? `${name}は順行中（ふだんの向き）` : `${name}は向きを変えるところ（留）`);
+  }
+  phase.className = kind === 'direct' ? 'direct' : 'retro';
+
+  const motion = dailyMotion(id, t), v = planetDirection(id, t), p = altAzNow(v);
+  const con = CONSTELLATION_NAMES[Astronomy.Constellation(raOf(v) / 15, Math.asin(clamp(v[2], -1, 1)) / DEG).symbol];
+  setText(byId('status-motion'), `${con ? `${con[0]}の方向・` : ''}1日に${Math.abs(motion).toFixed(2)}°${motion < 0 ? '西へ' : '東へ'}`);
+  const hour = new Date(clockForSky(t) + DAY / 48).getHours(); // いちばん近い「時」
+  setText(byId('status-sky'), p.alt < 0 ? 'ここからは見えません（地平線の下）' : `${directionName(p.az)}の空 高さ${Math.round(p.alt)}°・${hour}時ごろ${sunAltitude > 0 ? '（昼間）' : ''}`);
+  setText(byId('retro-diagram-text'), diagramText(kind));
+
+  const slider = byId('retro-time');
+  if (!retro.scrubbing) slider.value = Math.round((t - win.start) / DAY);
+  if (slider.getAttribute('aria-valuetext') !== dayText(t)) slider.setAttribute('aria-valuetext', dayText(t));
+  const dateInput = byId('input-date');
+  if (!retro.playing && document.activeElement !== dateInput) dateInput.value = toInputValue(new Date(t));
+}
+
+// 選んだ逆行が変わったときに、つまみと一覧を合わせる
+function syncEpisode() {
+  const { start, end } = retro.win, e = retro.episode, slider = byId('retro-time');
+  slider.max = Math.round((end - start) / DAY);
+  // つまみの幅の分だけ内側で動くので、塗り分けもそれに合わせる
+  const at = (t) => `calc(7px + (100% - 14px) * ${clamp((t - start) / (end - start), 0, 1).toFixed(4)})`;
+  const stops = retro.track.episodes.map((x) => `var(--direct) ${at(x.start)}, var(--retro) ${at(x.start)}, var(--retro) ${at(x.end)}, var(--direct) ${at(x.end)}`);
+  slider.style.background = `linear-gradient(to right, var(--direct) 0, ${stops.join(', ')}, var(--direct) 100%)`;
+  setText(byId('retro-start'), dayText(start));
+  setText(byId('retro-end'), dayText(end));
+
+  let shift = retro.listShift;
+  while (e.end < listRange(shift)[0]) shift--;
+  while (e.start > listRange(shift)[1]) shift++;
+  const list = byId('retro-list');
+  if (shift !== retro.listShift || list.dataset.planet !== retro.planet.id) {
+    retro.listShift = shift;
+    list.dataset.planet = retro.planet.id;
+    renderRetroList();
+  }
+  markEpisode();
+}
+
+function listRange(shift) {
+  const s = retro.planet.synodic * DAY, now = Date.now() + shift * 4 * s;
+  return [now - 5.5 * s, now + 0.9 * s];
+}
+
+function renderRetroList() {
+  const now = Date.now(), [from, to] = listRange(retro.listShift);
+  byId('retro-list').replaceChildren(
+    ...episodesIn(retro.planet, from, to).filter(episodeInRange).reverse().map((e) => {
+      const li = document.createElement('li'), button = document.createElement('button');
+      const period = document.createElement('b'), detail = document.createElement('small');
+      button.type = 'button';
+      button.dataset.start = e.start;
+      period.textContent = periodText(e.start, e.end);
+      const mark = e.start > now ? '・これから' : e.end > now ? '・いま逆行中' : '';
+      detail.textContent = `${Math.round((e.end - e.start) / DAY)}日間・${e.width.toFixed(e.width < 10 ? 1 : 0)}°戻る${mark}`;
+      button.append(period, detail);
+      button.addEventListener('click', () => playEpisode(e));
+      li.append(button);
+      return li;
+    })
+  );
+  byId('btn-retro-older').disabled = from < RETRO_MIN + LONG_HALF;
+  byId('btn-retro-newer').disabled = to > RETRO_MAX - LONG_HALF;
+  markEpisode();
+}
+
+function markEpisode() {
+  document.querySelectorAll('#retro-list button').forEach((b) => {
+    const on = Math.abs(Number(b.dataset.start) - retro.episode.start) < DAY;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', String(on));
+  });
+  byId('btn-retro-prev').disabled = !neighborEpisode(-1);
+  byId('btn-retro-next').disabled = !neighborEpisode(1);
+}
+
+function syncRetroPanel() {
+  const { planet } = retro;
+  const mark = (selector, isOn) =>
+    document.querySelectorAll(selector).forEach((b) => {
+      b.classList.toggle('active', isOn(b));
+      b.setAttribute('aria-pressed', String(isOn(b)));
+    });
+  mark('#retro-planets button', (b) => b.dataset.planet === planet.id);
+  mark('#retro-range button', (b) => b.dataset.range === retro.range);
+  mark('#retro-connect button', (b) => (b.dataset.connect === '1') === retro.connect);
+  setText(byId('retro-list-title'), `${planet.name}の逆行の一覧`);
+  const shrunk = orbitShape(planet.id).shrink < 1;
+  setText(byId('retro-diagram-note'), `輪の外側の線は、見える向きの移り変わりです。${shrunk ? `${planet.name}の軌道は、実際より縮めて描いています。` : ''}`);
+}
+
+// --- モードの始まりと終わり ---
+
+function toggleRetroMode() {
+  if (retro.on) endRetro();
+  else startRetro();
+  // 押したボタンが選ばれたままだと、次にスペースキーを押したときにモードが切り替わってしまうので、再生ボタンに移す
+  byId(retro.on ? 'btn-retro-play' : 'btn-play').focus();
+  if (retro.on) offerRetroGuide();
+}
+
+// くわしい説明。読んでいる間は再生を止めておき、閉じたら続きから再生する
+const RETRO_GUIDE_KEY = 'browser-planetarium-hide-retro-guide'; // 「次から表示しない」を選んだか（2 つの版で共通）
+let playAfterGuide = false;
+
+function openRetroGuide() {
+  playAfterGuide = retro.playing;
+  playRetro(false);
+  byId('retro-guide').showModal();
+}
+
+// モードを始めたときに出す。「次から表示しない」を選んでいれば出さない
+function offerRetroGuide() {
+  if (!byId('retro-guide-hide').checked) openRetroGuide();
+}
+
+// options：planet（惑星の id）、range（見る期間）、date（ミリ秒。正しい日付なら、その日で止まった状態から始める）
+function startRetro({ planet, range, date } = {}) {
+  if (retro.on) return;
+  if (!hasAstronomy) {
+    showRetroToast('惑星の計算に使う部品を読み込めませんでした。インターネットにつながっているか確かめて、開き直してください。');
+    return;
+  }
+  // at は state.date を最後に進めた時刻。実時間のときは 1 秒ごとにしか進めないので、今の時刻だと最大 1 秒ずれる
+  retro.saved = { date: state.date, at: lastFrameTime ? lastClockTime : Date.now(), speed: state.speed, playSpeed: state.playSpeed, view: { ...state.view } };
+  retro.planet = RETRO_PLANETS.find((p) => p.id === planet) || RETRO_PLANETS[2];
+  retro.range = ['four', 'long', 'near'].includes(range) ? range : 'four';
+  retro.on = true;
+  state.speed = 0;
+  state.selected = null;
+  document.body.classList.add('retro-mode');
+  setRetroEntry(true);
+  retro.episode = null;
+  layoutRetro();
+  if (Number.isFinite(date)) goToRetroDate(date);
+  else selectEpisode(lastFinishedEpisode(retro.planet));
+  setRetroSpeed('auto');
+  syncRetroPanel();
+  prepareRetroSky();
+  updateRetroStatus();
+  layoutRetro(); // 文字が入って高さが決まったところで、もう一度合わせる
+  resetRetroView();
+  const still = Number.isFinite(date) || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  playRetro(!still);
+}
+
+// モードに入る前の日時・速さ・向き。時間が実時間で進んでいたときは、その間にたった分だけ進める
+function stateBeforeRetro() {
+  const { date, at, speed, playSpeed, view } = retro.saved;
+  return { date: speed === 1 ? new Date(date.getTime() + Date.now() - at) : date, speed, playSpeed, view };
+}
+
+function endRetro() {
+  if (!retro.on) return;
+  const { date, speed, playSpeed, view } = stateBeforeRetro();
+  retro.on = retro.playing = false;
+  document.body.classList.remove('retro-mode');
+  setRetroEntry(false);
+  byId('retro-toast').hidden = byId('btn-retro-follow').hidden = true;
+  byId('hint').hidden = true;
+  byId('status-view').className = '';
+  state.playSpeed = playSpeed;
+  state.date = date;
+  setView(view.az, view.alt, view.fov);
+  setSpeed(speed);
+  syncPanel();
+}
+
+// 入口のボタンの文字
+function setRetroEntry(on) {
+  setText(byId('btn-retro'), on ? '✕ 終える' : '逆行を見る');
+  byId('btn-retro').title = on ? '逆行確認モードを終えて、もとの星空に戻る' : '逆行確認モード：惑星の逆行を早送りで見る';
+  setText(byId('btn-retro-panel'), on ? '逆行確認モードを終える' : '逆行確認モードをはじめる');
+  byId('btn-guide').title = on ? '逆行確認モードの説明' : 'このページの説明と使い方';
+  byId('btn-guide').setAttribute('aria-label', byId('btn-guide').title);
+}
+
+// 描画方式を切り替えるときに引き継ぐ値
+function retroUrlParams() {
+  return retro.on ? { retro: retro.planet.id, range: retro.range, day: new Date(retro.t).toISOString() } : {};
+}
+
+const RETRO_KEY = 'browser-planetarium-retro'; // 点を線で結ぶかどうかの保存（Canvas 版と WebGL 版で共通）
+
+function setupRetro() {
+  try {
+    if (localStorage.getItem(RETRO_KEY) === 'dots') retro.connect = false;
+  } catch (e) {
+    // 読み出せない環境では、線で結ぶ
+  }
+  byId('btn-retro').addEventListener('click', toggleRetroMode);
+  byId('btn-guide-retro').addEventListener('click', () => {
+    byId('guide').close();
+    if (!retro.on) toggleRetroMode();
+  });
+  setupGuideDialog('retro-guide', RETRO_GUIDE_KEY);
+  byId('retro-guide').addEventListener('close', () => {
+    if (playAfterGuide && retro.on) playRetro(true);
+  });
+  setRetroEntry(false);
+
+  // 設定
+  for (const p of RETRO_PLANETS) {
+    const b = document.createElement('button'), dot = document.createElement('i');
+    b.type = 'button';
+    b.dataset.planet = p.id;
+    dot.style.background = p.color;
+    b.append(dot, p.name);
+    b.addEventListener('click', () => selectRetroPlanet(p));
+    byId('retro-planets').append(b);
+  }
+  document.querySelectorAll('#retro-range button').forEach((b) => b.addEventListener('click', () => setRetroRange(b.dataset.range)));
+  document.querySelectorAll('#retro-connect button').forEach((b) =>
+    b.addEventListener('click', () => {
+      retro.connect = b.dataset.connect === '1';
+      try {
+        localStorage.setItem(RETRO_KEY, retro.connect ? 'line' : 'dots');
+      } catch (e) {
+        // 保存できない環境では何もしない
+      }
+      syncRetroPanel();
+      requestRender();
+    })
+  );
+  byId('btn-retro-older').addEventListener('click', () => {
+    retro.listShift--;
+    renderRetroList();
+  });
+  byId('btn-retro-newer').addEventListener('click', () => {
+    retro.listShift++;
+    renderRetroList();
+  });
+
+  // 時間
+  const slider = byId('retro-time');
+  slider.addEventListener('input', () => {
+    retro.scrubbing = true;
+    retro.t = retro.win.start + Number(slider.value) * DAY;
+    requestRender();
+  });
+  slider.addEventListener('change', () => {
+    retro.scrubbing = false;
+    retroFrameTime = 0;
+    requestRender();
+  });
+  const goTo = (dir) => {
+    const e = neighborEpisode(dir);
+    if (e) playEpisode(e);
+  };
+  byId('btn-retro-prev').addEventListener('click', () => goTo(-1));
+  byId('btn-retro-next').addEventListener('click', () => goTo(1));
+  byId('btn-retro-restart').addEventListener('click', () => playRetroFrom(retro.win.start));
+  byId('btn-retro-play').addEventListener('click', toggleRetroPlay);
+  byId('btn-retro-follow').addEventListener('click', () => {
+    resetRetroView();
+    requestRender();
+  });
+  setupRetroSpeedMenu();
+
+  // 仕組みの図。せまい画面では、星空が広く見えるよう閉じておく
+  const openDiagram = (open) => {
+    byId('retro-diagram-body').hidden = !open;
+    byId('retro-diagram-toggle').setAttribute('aria-expanded', String(open));
+    setText(byId('retro-diagram-arrow'), open ? '▾' : '▸');
+    layoutRetro();
+  };
+  byId('retro-diagram-toggle').addEventListener('click', () => openDiagram(byId('retro-diagram-body').hidden));
+  openDiagram(window.innerWidth > 1000 && window.innerHeight >= 620);
+
+  window.addEventListener('resize', layoutRetro);
+  const observer = new ResizeObserver(layoutRetro);
+  for (const id of ['status', 'retro-diagram', 'retro-bar']) observer.observe(byId(id));
+}
+
+// 速さのメニュー（上向きに開く）
+function setupRetroSpeedMenu() {
+  const button = byId('btn-retro-speed'), menu = byId('retro-speed-menu');
+  let focused = 0;
+  const items = RETRO_SPEEDS.map(({ value, label }) => {
+    const li = document.createElement('li');
+    li.setAttribute('role', 'option');
+    li.textContent = label;
+    li.addEventListener('click', () => choose(value));
+    menu.append(li);
+    return li;
+  });
+  const setFocused = (i) => {
+    focused = (i + items.length) % items.length;
+    items.forEach((li, k) => li.classList.toggle('focused', k === focused));
+  };
+  const openMenu = (open) => {
+    menu.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+    byId('hint').hidden = true; // 一覧と説明が重ならないように
+    if (open) setFocused(RETRO_SPEEDS.findIndex((s) => s.value === retro.speed));
+  };
+  const choose = (value) => {
+    openMenu(false);
+    button.focus();
+    setRetroSpeed(value);
+  };
+  button.addEventListener('click', () => openMenu(menu.hidden));
+  button.addEventListener('keydown', (e) => {
+    if (menu.hidden) {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      openMenu(true);
+    } else {
+      switch (e.key) {
+        case 'ArrowUp': setFocused(focused - 1); break;
+        case 'ArrowDown': setFocused(focused + 1); break;
+        case 'Enter': case ' ': choose(RETRO_SPEEDS[focused].value); break;
+        case 'Escape': case 'Tab': openMenu(false); return;
+        default: return;
+      }
+    }
+    e.preventDefault();
+  });
+  // 一覧を押してもボタンの選択状態が外れないように（外れると、選んだあとに説明が出てしまう）
+  menu.addEventListener('mousedown', (e) => e.preventDefault());
+  document.addEventListener('pointerdown', (e) => {
+    if (!menu.hidden && !e.target.closest('.retro-speed')) openMenu(false);
+  });
+}
+
+// 自己テスト：火星の留の時刻を公開されている資料（astro-seek、世界時）と比べ、描いている空の向きを確かめる
+function retroSelfTest() {
+  const known = ['2018-06-26T21:04Z', '2018-08-27T14:05Z', '2020-09-09T22:22Z', '2022-10-30T13:26Z', '2025-02-24T02:00Z', '2027-04-01T14:08Z'];
+  const stations = episodesIn(RETRO_PLANETS[2], Date.UTC(2018, 0, 1), Date.UTC(2028, 0, 1)).flatMap((e) => [e.start, e.end]);
+  const minutes = Math.max(...known.map((k) => Math.min(...stations.map((s) => Math.abs(s - Date.parse(k)))) / 60000));
+
+  // モードで描く惑星の向きと、画面に出す時刻に実際の場所から見える向きの差
+  const { date, lat, lon } = state, keep = { on: retro.on, lst: retro.lst };
+  let worst = 0;
+  retro.on = true;
+  for (const [la, lo] of [[35.6895, 139.6917], [-33.8688, 151.2093]]) {
+    state.lat = la;
+    state.lon = lo;
+    const observer = new Astronomy.Observer(la, lo, 0);
+    RETRO_PLANETS.forEach(({ id }, i) => {
+      const t = Date.UTC(2020, i * 9, 11);
+      retro.lst = norm360(raOf(planetDirection(id, t)) + (i - 3) * 8);
+      state.date = new Date(t);
+      const out = new Float32Array(3), when = new Date(clockForSky(t));
+      transformToHorizon(horizonMatrix(state.date, la, skyLongitude()), new Float32Array(planetDirection(id, when.getTime())), out);
+      const eq = Astronomy.Equator(id, when, observer, true, true), hor = Astronomy.Horizon(when, observer, eq.ra, eq.dec, 'normal');
+      const mine = vecToAltAz(out[0], out[1], out[2]);
+      worst = Math.max(worst, angularDistance(mine.alt, mine.az, hor.altitude, hor.azimuth));
+    });
+  }
+  Object.assign(state, { date, lat, lon });
+  Object.assign(retro, keep);
+  return [
+    { name: '逆行確認モード：火星の留の時刻（資料との差、6 回のうち最大）', diff: minutes, limit: 30, ok: minutes <= 30, unit: '分' },
+    { name: '逆行確認モード：描いている空と、その時刻に実際に見える空（東京・シドニー、14 通り）', diff: worst, limit: 0.5, ok: worst <= 0.5 },
+  ];
+}
+// ===== 逆行確認モード（ここまで） =====
 
 // ===== 6. 自己テスト（index.html?test で実行。結果は画面と開発者ツールのコンソールに出る） =====
 
@@ -1695,6 +3060,7 @@ function runSelfTest() {
     }
     check(`星の位置 vs Astronomy Engine（${count} 通り、最大は ${worstCase}）`, worst, 0.5);
     check(`  うち地平線近く（高度 10° 未満、${lowCount} 通り）`, worstLow, 0.5);
+    results.push(...retroSelfTest());
   } else {
     results.push({ name: 'Astronomy Engine が読み込めないため、比較テストは省略', diff: NaN, limit: 0.5, ok: true });
   }
@@ -1889,9 +3255,9 @@ function main() {
   camForward = new THREE.Vector3();
 
   loadSettings();
-  // 描画方式を切り替えたときと自己テストのときは、説明を自動では出さない
+  // 描画方式を切り替えたとき、自己テストのとき、逆行確認モードから始めるときは、説明を自動では出さない
   const params = new URLSearchParams(location.search);
-  const showGuide = !params.has('switch') && !params.has('test');
+  const showGuide = !params.has('switch') && !params.has('test') && !params.has('retro');
   applyUrlParams();
   prepareSky();
   prepareStars();
@@ -1900,12 +3266,18 @@ function main() {
   prepareBodies();
   setupInput();
   setupPanel();
+  setupRetro();
   resizeCanvas();
   if (new URLSearchParams(location.search).has('test')) {
     render();
     showTestReport();
   }
   setupGuide(showGuide);
+  // URL で逆行確認モードから始める（例：?retro=Mars&range=four&day=2025-01-16）
+  if (params.has('retro')) {
+    startRetro({ planet: params.get('retro'), range: params.get('range'), date: Date.parse(params.get('day')) });
+    if (!params.has('switch')) offerRetroGuide();
+  }
 }
 
 // （起動は、ファイル末尾の星データを読み込んだあとに行う）

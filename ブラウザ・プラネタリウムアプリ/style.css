@@ -6,6 +6,9 @@
   --text-dim: #8f9cc0;
   --accent: #7fb2ff;
   --panel-edge: 298px; /* 画面の右端から設定パネルの左端まで */
+  --direct: #7fb2ff; /* 逆行確認モード：順行（東へ進む） */
+  --retro: #ffa05c; /* 逆行確認モード：逆行（西へ戻る） */
+  --retro-bar: 130px; /* 逆行確認モード：画面の下端からバーの上端まで（script.js が実際の高さに合わせる） */
 }
 
 * {
@@ -372,7 +375,8 @@ select option {
   content: " ▴";
 }
 
-#speed-menu {
+#speed-menu,
+#retro-speed-menu {
   position: absolute;
   left: 0;
   bottom: calc(100% + 6px);
@@ -385,24 +389,377 @@ select option {
   border-radius: 8px;
 }
 
-#speed-menu[hidden] {
+#speed-menu[hidden],
+#retro-speed-menu[hidden] {
   display: none;
 }
 
-#speed-menu li {
+#speed-menu li,
+#retro-speed-menu li {
   padding: 7px 10px;
   border-radius: 5px;
   cursor: pointer;
 }
 
 #speed-menu li:hover,
-#speed-menu li.focused {
+#speed-menu li.focused,
+#retro-speed-menu li:hover,
+#retro-speed-menu li.focused {
   background: rgba(60, 82, 136, 0.85);
 }
 
-#speed-menu li[aria-selected="true"] {
+#speed-menu li[aria-selected="true"],
+#retro-speed-menu li[aria-selected="true"] {
   color: var(--accent);
   font-weight: 600;
+}
+
+/* ===== 逆行確認モード ===== */
+/* body.retro-mode のときだけ出すもの（.retro-only）と、隠すもの */
+body:not(.retro-mode) .retro-only,
+.retro-mode .retro-off,
+.retro-mode #timebar {
+  display: none !important; /* それぞれの枠の display の指定より優先する */
+}
+
+.direct {
+  color: var(--direct);
+}
+
+.retro {
+  color: var(--retro);
+}
+
+#btn-retro {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top));
+  right: 124px;
+  z-index: 20;
+  background: var(--panel-bg);
+  white-space: nowrap;
+}
+
+.retro-mode #btn-retro {
+  background: rgba(150, 82, 36, 0.9);
+  border-color: var(--retro);
+}
+
+/* 左上：今の様子 */
+.retro-mode #status {
+  right: auto;
+  width: 290px;
+  z-index: 5;
+  padding: 8px 12px;
+}
+
+.retro-mode #status-time {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.retro-mode #status-view {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#status-view.direct {
+  color: var(--direct);
+}
+
+#status-view.retro {
+  color: var(--retro);
+}
+
+#status-motion,
+#status-sky {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* 左上：仕組みの図（上端の位置は script.js が決める） */
+#retro-diagram {
+  position: fixed;
+  left: 8px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  width: 290px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+}
+
+#retro-diagram-toggle {
+  display: flex;
+  flex: none;
+  gap: 8px; /* 矢印は文のすぐ横に置く（右端だと、スマホで「設定」のタブに隠れる） */
+  width: 100%;
+  padding: 8px 12px;
+  background: none;
+  border: none;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+#retro-diagram-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 12px 10px;
+}
+
+#retro-diagram-body[hidden] {
+  display: none;
+}
+
+#retro-orbit {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+#retro-diagram p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+#retro-diagram-text {
+  min-height: 6.4em; /* 文の長さが変わっても、枠の高さが動かないように */
+}
+
+#retro-diagram .note {
+  font-size: 11px;
+}
+
+#btn-retro-follow {
+  position: fixed;
+  left: 50%;
+  z-index: 6;
+  transform: translateX(-50%);
+  background: var(--panel-bg);
+  white-space: nowrap;
+}
+
+/* 設定パネル */
+#panel,
+#retro-diagram-body,
+.guide-body {
+  scrollbar-color: rgba(140, 170, 230, 0.45) transparent; /* 白いスクロールバーが目立たないように */
+}
+
+.retro-mode #panel {
+  bottom: calc(var(--retro-bar) + 8px);
+}
+
+#panel h3 {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wide {
+  width: 100%;
+}
+
+#btn-retro-panel {
+  margin-top: 8px;
+}
+
+.chips {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.chips button {
+  padding: 6px 2px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.chips i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 3px;
+  border-radius: 50%;
+}
+
+.chips button.active,
+#retro-list button.active {
+  background: rgba(90, 130, 220, 0.85);
+  border-color: var(--accent);
+}
+
+#retro-range button {
+  padding: 6px 2px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+#btn-retro-newer,
+#btn-retro-older {
+  margin-top: 6px;
+  padding: 5px;
+  font-size: 12px;
+}
+
+#btn-retro-older {
+  margin-top: 0;
+}
+
+#retro-list {
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}
+
+#retro-list button {
+  display: block;
+  width: 100%;
+  margin-bottom: 4px;
+  text-align: left;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+#retro-list small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+#retro-list .active small {
+  color: var(--text);
+}
+
+#retro-list b {
+  color: var(--retro);
+  font-weight: 600;
+}
+
+#retro-list .active b {
+  color: #ffd9b8;
+}
+
+/* 時間のバー */
+#retro-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 15;
+  width: min(640px, calc(100vw - 16px));
+  padding: 10px 10px 8px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+/* 期間のつまみ。逆行の期間はオレンジに塗る（塗り分けは script.js） */
+#retro-time {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 12px;
+  margin: 4px 0 6px;
+  border-radius: 6px;
+  background: var(--direct);
+  cursor: pointer;
+}
+
+#retro-time::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 26px;
+  background: #fff;
+  border: 2px solid #1c2947;
+  border-radius: 7px;
+}
+
+#retro-time::-moz-range-thumb {
+  width: 10px;
+  height: 22px;
+  background: #fff;
+  border: 2px solid #1c2947;
+  border-radius: 7px;
+}
+
+#retro-dates {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+#retro-legend i {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 3px;
+  background: var(--retro);
+}
+
+#retro-buttons {
+  display: flex;
+  gap: 6px;
+}
+
+#retro-buttons button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1;
+  padding: 5px 8px;
+  line-height: 1.35;
+}
+
+#retro-bar button:disabled,
+#panel button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+#retro-buttons small {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.retro-speed {
+  position: relative;
+  display: flex;
+  flex: 1.3;
+}
+
+#btn-retro-speed small::after {
+  content: " ▴";
+}
+
+/* お知らせ */
+#retro-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 30;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  background: rgba(8, 12, 26, 0.96);
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+  pointer-events: none;
+}
+
+.retro-mode #retro-toast {
+  bottom: calc(var(--retro-bar) + 12px);
 }
 
 /* ===== 星の情報 ===== */
@@ -443,7 +800,8 @@ select option {
 }
 
 /* ===== ページを開いたときの説明 ===== */
-#guide {
+#guide,
+#retro-guide {
   width: min(520px, calc(100vw - 24px));
   max-width: none;
   max-height: calc(100vh - 24px);
@@ -456,11 +814,13 @@ select option {
   border-radius: 12px;
 }
 
-#guide[open] {
+#guide[open],
+#retro-guide[open] {
   display: flex;
 }
 
-#guide::backdrop {
+#guide::backdrop,
+#retro-guide::backdrop {
   background: rgba(2, 4, 10, 0.55);
 }
 
@@ -543,6 +903,18 @@ select option {
   .guide-keys {
     display: none;
   }
+}
+
+#retro-guide .guide-body p {
+  margin-top: 8px;
+}
+
+#btn-guide-retro {
+  display: block;
+  margin-top: 6px;
+  padding: 5px 14px;
+  background: rgba(150, 82, 36, 0.9);
+  border-color: var(--retro);
 }
 
 /* ===== 自己テストの結果（index.html?test） ===== */
@@ -646,5 +1018,122 @@ select option {
 
   .guide-body dd {
     margin-bottom: 8px;
+  }
+}
+
+/* ===== 逆行確認モード：高さの低い画面（スマホの横向きなど） ===== */
+@media (max-height: 700px) and (orientation: landscape) {
+  .retro-mode #status,
+  #retro-diagram {
+    width: 250px;
+  }
+}
+
+/* 図と文を横に並べる */
+@media (max-height: 480px) {
+  #retro-diagram-body {
+    display: flex;
+    gap: 10px;
+  }
+
+  #retro-orbit {
+    flex: none;
+    width: 94px;
+    height: 94px;
+  }
+
+  #retro-diagram-body p {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.5;
+  }
+}
+
+/* ===== 逆行確認モード：スマートフォン ===== */
+@media (max-width: 700px) {
+  #status {
+    right: 226px; /* 右上のボタンと重ならないように */
+  }
+
+  .retro-mode #panel-tab {
+    bottom: calc(var(--retro-bar) + 8px + 30vh - 48px);
+  }
+
+  #retro-buttons {
+    gap: 4px;
+  }
+
+  #retro-buttons button {
+    padding: 5px 4px;
+    font-size: 13px;
+  }
+
+  #retro-buttons small {
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 700px) and (orientation: portrait) {
+  /* 右上のボタンは 2 段にする */
+  #btn-retro {
+    top: calc(50px + env(safe-area-inset-top));
+    right: 8px;
+  }
+
+  #status,
+  .retro-mode #status {
+    right: 128px;
+    width: auto;
+  }
+
+  .retro-mode #status {
+    padding: 6px 10px;
+  }
+
+  .retro-mode #status-time {
+    font-size: 15px;
+  }
+
+  .retro-mode #status-view {
+    font-size: 13px;
+  }
+
+  #status-motion,
+  #status-sky {
+    font-size: 11px;
+  }
+
+  #retro-diagram {
+    right: 8px;
+    bottom: calc(var(--retro-bar) + 8px);
+    width: auto;
+  }
+
+  #retro-diagram-body {
+    display: flex;
+    gap: 10px;
+  }
+
+  #retro-orbit {
+    flex: none;
+    width: 150px;
+    height: 150px;
+  }
+
+  #retro-diagram-body p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  #retro-diagram .note {
+    margin-top: 4px;
+  }
+}
+
+/* とても幅のせまいスマホでは「逆行中」の行が 2 行になる。再生中に枠の高さが変わらないよう、いつも 2 行分とる */
+@media (max-width: 350px) and (orientation: portrait) {
+  .retro-mode #status-view {
+    min-height: 3em;
   }
 }

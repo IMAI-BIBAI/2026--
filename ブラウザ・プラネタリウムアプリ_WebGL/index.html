@@ -16,8 +16,30 @@
   <header id="status">
     <div id="status-time"></div>
     <div id="status-view"></div>
+    <!-- 逆行確認モードの間だけ出す行 -->
+    <div id="status-motion" class="retro-only"></div>
+    <div id="status-sky" class="retro-only"></div>
   </header>
 
+  <!-- 逆行確認モード：仕組みの図 -->
+  <section id="retro-diagram" class="retro-only" aria-label="逆行して見える仕組み">
+    <button type="button" id="retro-diagram-toggle" aria-controls="retro-diagram-body" aria-expanded="true">
+      <span>なぜ戻って見えるの？</span><span id="retro-diagram-arrow" aria-hidden="true">▾</span>
+    </button>
+    <div id="retro-diagram-body">
+      <canvas id="retro-orbit" role="img" aria-label="太陽系を北から見下ろした図。地球から惑星が見える向きを線で示す"></canvas>
+      <div>
+        <p id="retro-diagram-text"></p>
+        <p class="note" id="retro-diagram-note"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 逆行確認モード：自分で見回したあとに出す、惑星の見える向きに戻すボタン -->
+  <button type="button" id="btn-retro-follow" hidden></button>
+
+  <!-- 逆行確認モードの始まりと終わり（文字は script.js が切り替える） -->
+  <button id="btn-retro" type="button">逆行を見る</button>
   <!-- 使い方の説明を開くボタン -->
   <button id="btn-guide" type="button" title="このページの説明と使い方" aria-label="このページの説明と使い方">？</button>
 
@@ -26,6 +48,34 @@
 
   <!-- 設定パネル -->
   <aside id="panel" aria-label="設定">
+    <section>
+      <h2>逆行確認モード</h2>
+      <p class="note retro-off">惑星はときどき、星空を戻って見えます。これが「逆行」です。今日までの 4 年間などを早送りして、その様子を確かめます。</p>
+      <button type="button" class="wide" id="btn-retro-panel">逆行確認モードをはじめる</button>
+      <div class="retro-only">
+        <h3>惑星</h3>
+        <div class="chips" id="retro-planets"></div>
+        <h3>見る期間</h3>
+        <div class="segmented" id="retro-range">
+          <button type="button" data-range="four">過去4年間</button>
+          <button type="button" data-range="long">約2年間</button>
+          <button type="button" data-range="near">逆行の前後</button>
+        </div>
+        <p class="note">「過去4年間」は、今日までの 4 年間です。「前の逆行」を押していくと、さらに前の 4 年間へ移ります。「約2年間」は、選んだ逆行の前後 1 年ずつです。</p>
+        <h3>通り道の描き方</h3>
+        <div class="segmented" id="retro-connect">
+          <button type="button" data-connect="1">線で結ぶ</button>
+          <button type="button" data-connect="0">点だけ</button>
+        </div>
+        <p class="note">点は、惑星の<span id="retro-dot-interval"></span>の位置です。点の間がせまいところほど、ゆっくり動いています。</p>
+        <h3 id="retro-list-title"></h3>
+        <p class="note">押すと、その逆行が始まる少し前から再生します。</p>
+        <button type="button" class="wide" id="btn-retro-newer">▲ 新しいほうへ</button>
+        <ul id="retro-list"></ul>
+        <button type="button" class="wide" id="btn-retro-older">▼ もっと過去へさかのぼる</button>
+        <p class="note">星座が止まって見えるように、毎日およそ 4 分ずつ早い時刻の空を描きます。昼間の空になることもあるので、空の色は付けません。動きの速い月も描きません。</p>
+      </div>
+    </section>
     <section>
       <h2>描画方式</h2>
       <div class="segmented" id="renderer-switch">
@@ -143,6 +193,28 @@
     <button type="button" id="btn-now" data-hint-title="今の星空にもどる" data-hint="日時を今の時刻に合わせ、速さも「実時間」にもどします。場所や見ている向きは変わりません。">現在<small>今の時刻</small></button>
   </div>
 
+  <!-- 逆行確認モードの、時間の操作 -->
+  <div id="retro-bar" class="retro-only" role="group" aria-label="逆行確認モードの時間の操作">
+    <input type="range" id="retro-time" min="0" max="1461" step="1" value="0" aria-label="日付を動かす">
+    <div id="retro-dates">
+      <span id="retro-start"></span>
+      <span id="retro-legend"><i></i>逆行の期間</span>
+      <span id="retro-end"></span>
+    </div>
+    <div id="retro-buttons">
+      <button type="button" id="btn-retro-prev" data-hint-title="1 つ前の逆行へさかのぼる" data-hint="同じ惑星の、1 つ前の逆行を、始まる少し前から再生します。続けて押すと、どんどん過去へさかのぼれます。">前の逆行<small>過去へ</small></button>
+      <button type="button" id="btn-retro-restart" data-hint-title="最初から見る" data-hint="今見ている期間のはじめにもどって、もう一度再生します。"><span aria-hidden="true">↺</span><small>最初から</small></button>
+      <button type="button" id="btn-retro-play" data-hint-title="時間を止める・動かす" data-hint="止めると、その日の惑星の位置をじっくり見られます。上のつまみを左右に動かすと、好きな日付に移れます。"><span id="retro-play-icon" aria-hidden="true">▶</span><small id="retro-play-label">再生</small></button>
+      <div class="retro-speed">
+        <button type="button" id="btn-retro-speed" aria-haspopup="listbox" aria-controls="retro-speed-menu" aria-expanded="false" data-hint-title="時間の速さを選ぶ" data-hint="「おまかせ」は、逆行のところだけゆっくり進めます。「10日/秒」は 1 秒で 10 日ずつ進み、「逆再生」は時間をさかのぼります。"><span id="retro-speed-text">おまかせ</span><small>時間の速さ</small></button>
+        <ul id="retro-speed-menu" role="listbox" aria-label="時間の速さ" hidden></ul>
+      </div>
+      <button type="button" id="btn-retro-next" data-hint-title="1 つ次の逆行へ進む" data-hint="同じ惑星の、次の逆行を、始まる少し前から再生します。これから起こる逆行も見られます。">次の逆行<small>先へ</small></button>
+    </div>
+  </div>
+
+  <!-- 逆行確認モードのお知らせ（最後まで再生したときなど） -->
+  <div id="retro-toast" role="status" hidden></div>
   <!-- 描画方式・空の暗さ・時間のボタンの詳しい説明（文章は各ボタンの data-hint。パネルやバーの外に出すので、その中には置かない） -->
   <div id="hint" role="tooltip" hidden></div>
 
@@ -164,6 +236,9 @@
           <dd>画面の下のバーで、1 時間ずつ動かす・止める・早送りや逆再生にする。「現在」で今の時刻に戻ります。昼間は空が明るくて星が見えないので、夜まで進めてみてください</dd>
           <dt>日時や場所を変える</dt>
           <dd>右上の「☰ 設定」か、画面の右のタブを押す。もう一度押すと、設定を右にしまえます。空の暗さや、星座線・星座名を出すかどうかも選べます</dd>
+          <dt>逆行を見る</dt>
+          <dd>右上の「逆行を見る」を押すと、惑星が星空を戻って見える<strong class="retro">「逆行」</strong>を、早送りで確かめられます
+            <button type="button" id="btn-guide-retro">逆行を見てみる</button></dd>
           <dt class="guide-keys">キーボード</dt>
           <dd class="guide-keys">矢印キーで見回す、＋／−で拡大・縮小、スペースで停止・再生</dd>
         </dl>
@@ -176,6 +251,40 @@
     </div>
   </dialog>
 
+  <!-- 逆行確認モードを始めたときに出す、くわしい説明 -->
+  <dialog id="retro-guide" aria-labelledby="retro-guide-title">
+    <div class="guide-box">
+      <div class="guide-body">
+        <h1 id="retro-guide-title">逆行確認モード</h1>
+        <p>惑星はふだん、星座の間を西から東へ少しずつ動いて見えます。ところが、ときどき向きを変えて、西へ戻って見えることがあります。これが<strong class="retro">「逆行」</strong>です。</p>
+        <p>このモードでは、今日までの 4 年間の火星の動きを、1 分半ほどに縮めて再生します。</p>
+        <h2>使い方</h2>
+        <dl>
+          <dt>画面の見方</dt>
+          <dd>線は惑星の通り道です。<span class="direct">青は東へ進んだところ</span>、<span class="retro">オレンジは西へ戻ったところ</span>です。小さな点の間がせまいほど、ゆっくり動いています</dd>
+          <dt>過去へさかのぼる</dt>
+          <dd>下のバーの「前の逆行」を押すたびに、1 つ前の逆行へ移ります</dd>
+          <dt>時間を動かす</dt>
+          <dd>つまみを左右に動かすと、好きな日付に移れます。▶ で再生、❚❚ で停止します。速さも選べます</dd>
+          <dt>見回す・拡大</dt>
+          <dd>ふだんの星空と同じです。見回したあとは「火星を追う」を押すと、惑星の見える向きに戻ります</dd>
+          <dt>戻って見えるわけ</dt>
+          <dd>「なぜ戻って見えるの？」の図で、地球と惑星の位置を確かめられます。閉じているときは、押すと開きます</dd>
+          <dt>ほかの惑星</dt>
+          <dd>「☰ 設定」で、水星から海王星まで選べます。見る期間や、点を線で結ぶかどうかも変えられます</dd>
+          <dt>空の描き方</dt>
+          <dd>星座が止まって見える時刻を選んで描くので、昼間の空のこともあります。昼間でも星が見えるように、空の色は付けません。動きの速い月も描きません</dd>
+          <dt>おわる</dt>
+          <dd>右上の「✕ 終える」を押すと、もとの星空に戻ります</dd>
+        </dl>
+        <p class="note">この説明は、モードの間、右上の「？」でいつでも見られます。</p>
+      </div>
+      <div class="guide-foot">
+        <label><input type="checkbox" id="retro-guide-hide">次から表示しない</label>
+        <button type="button" id="btn-retro-guide-close" autofocus>逆行を見る</button>
+      </div>
+    </div>
+  </dialog>
   <!-- 星をクリックしたときの情報 -->
   <div id="tooltip" hidden></div>
 
