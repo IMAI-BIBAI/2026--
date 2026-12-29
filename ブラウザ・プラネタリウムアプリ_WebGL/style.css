@@ -546,6 +546,12 @@ body:not(.retro-mode) .retro-only,
   font-size: 11px;
 }
 
+/* 「逆行とは」の説明ページへのリンク */
+.retro-article {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+
 #btn-retro-follow {
   position: fixed;
   left: 50%;

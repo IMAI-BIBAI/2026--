@@ -28,6 +28,7 @@
       <canvas id="retro-orbit" role="img" aria-label="太陽系を北から見下ろした図。地球から惑星が見える向きを線で示す"></canvas>
       <div>
         <p id="retro-diagram-text"></p>
+        <p><a class="retro-article" href="retrograde.html">くわしい解説を読む</a></p>
         <p class="note" id="retro-diagram-note"></p>
       </div>
     </div>
@@ -48,18 +49,19 @@
   <aside id="panel" aria-label="設定">
     <section>
       <h2>逆行確認モード</h2>
-      <p class="note retro-off">惑星はときどき、星空を戻って見えます。これが「逆行」です。今日までの 4 年間などを早送りして、その様子を確かめます。</p>
+      <p class="note retro-off">惑星はときどき、星空を戻って見えます。これが「逆行」です。今日までの 5 年間などを早送りして、その様子を確かめます。</p>
       <button type="button" class="wide" id="btn-retro-panel">逆行確認モードをはじめる</button>
+      <p class="note"><a class="retro-article" href="retrograde.html">逆行とは？ くわしい解説を読む</a></p>
       <div class="retro-only">
         <h3>惑星</h3>
         <div class="chips" id="retro-planets"></div>
         <h3>見る期間</h3>
         <div class="segmented" id="retro-range">
-          <button type="button" data-range="four">過去4年間</button>
+          <button type="button" data-range="past">過去5年間</button>
           <button type="button" data-range="long">約2年間</button>
           <button type="button" data-range="near">逆行の前後</button>
         </div>
-        <p class="note">「過去4年間」は、今日までの 4 年間です。「前の逆行」を押していくと、さらに前の 4 年間へ移ります。「約2年間」は、選んだ逆行の前後 1 年ずつです。</p>
+        <p class="note">「過去5年間」は、今日までの 5 年間です。「前の逆行」を押していくと、さらに前の 5 年間へ移ります。「約2年間」は、選んだ逆行の前後 1 年ずつです。</p>
         <h3>通り道の描き方</h3>
         <div class="segmented" id="retro-connect">
           <button type="button" data-connect="1">線で結ぶ</button>
@@ -192,7 +194,7 @@
 
   <!-- 逆行確認モードの、時間の操作 -->
   <div id="retro-bar" class="retro-only" role="group" aria-label="逆行確認モードの時間の操作">
-    <input type="range" id="retro-time" min="0" max="1461" step="1" value="0" aria-label="日付を動かす">
+    <input type="range" id="retro-time" min="0" max="1826" step="1" value="0" aria-label="日付を動かす">
     <div id="retro-dates">
       <span id="retro-start"></span>
       <span id="retro-legend"><i></i>逆行の期間</span>
@@ -254,7 +256,8 @@
       <div class="guide-body">
         <h1 id="retro-guide-title">逆行確認モード</h1>
         <p>惑星はふだん、星座の間を西から東へ少しずつ動いて見えます。ところが、ときどき向きを変えて、西へ戻って見えることがあります。これが<strong class="retro">「逆行」</strong>です。</p>
-        <p>このモードでは、今日までの 4 年間の火星の動きを、1 分半ほどに縮めて再生します。</p>
+        <p>このモードでは、今日までの 5 年間の火星の動きを、2 分ほどに縮めて再生します。</p>
+        <p><a class="retro-article" href="retrograde.html">逆行はなぜ起こるのか、研究から何がわかったのかを、くわしく読む</a></p>
         <h2>使い方</h2>
         <dl>
           <dt>画面の見方</dt>

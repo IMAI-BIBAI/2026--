@@ -1188,12 +1188,19 @@ function loadSettings() {
 
 // --- 描画方式の切り替え（もう一方のアプリを、今の日時・場所・向き・表示のまま開く） ---
 const OTHER_VERSION_URL = '../ブラウザ・プラネタリウムアプリ_WebGL/index.html';
+// 「逆行とは」の説明ページ（2 つの版で共通の 1 ファイル）。from は、戻る先の版
+const RETRO_ARTICLE_URL = 'retrograde.html#from=canvas';
 
 function switchRenderer() {
+  location.href = `${OTHER_VERSION_URL}?${stateParams()}`;
+}
+
+// 今の日時・場所・向き・表示を、URL で渡せる形にする
+function stateParams() {
   // 逆行確認モードの間は、入る前の日時・速さ・向きを渡し、モードはモードとして引き継ぐ
   const { date, speed, playSpeed, view } = retro.on ? stateBeforeRetro() : state;
   const { az, alt, fov } = view;
-  const q = new URLSearchParams({
+  return new URLSearchParams({
     switch: '1',
     date: date.toISOString(),
     lat: state.lat,
@@ -1208,7 +1215,6 @@ function switchRenderer() {
     show: Object.keys(state.show).filter((k) => state.show[k]).join(','),
     ...retroUrlParams(),
   });
-  location.href = `${OTHER_VERSION_URL}?${q}`;
 }
 
 // カーソルを合わせたボタンの詳しい説明を出す
@@ -1586,13 +1592,14 @@ const skyCanvas = {
 
 // ===== 逆行確認モード（Canvas 版と WebGL 版で同じ内容。片方を直したら、もう片方も同じに直す） =====
 //
-// 今日までの 4 年間などを 1 日単位で早送りし、惑星の通り道を星空に重ねて描く。
+// 今日までの 5 年間などを 1 日単位で早送りし、惑星の通り道を星空に重ねて描く。
 // 毎日およそ 4 分ずつ早い時刻の空を描くので、星座と地面は止まって見え、惑星だけが動く。
 //
 // 描き方のちがう 2 つの版で同じものを使うため、画面との受け渡しは、このすぐ上の skyCanvas だけで行う。
 // 天体の向きは J2000 の赤道座標（星のデータと同じ）で持ち、描くときに skyCache.matrix で地平座標に直す。
 
 const DAY = 86400000; // 1 日（ミリ秒）
+const PAST_YEARS = 5; // 「過去5年間」の年数。変えるときは、index.html の文も直す
 const LONG_HALF = 365 * DAY; // 「約2年間」は、逆行のまん中の前後 1 年ずつ
 const RETRO_MIN = new Date(1900, 0, 1).getTime(), RETRO_MAX = new Date(2100, 11, 31).getTime();
 const COLOR_DIRECT = '127, 178, 255', COLOR_RETRO = '255, 160, 92'; // 順行（東へ進む）・逆行（西へ戻る）
@@ -1623,8 +1630,8 @@ const retro = {
   planet: RETRO_PLANETS[2],
   t: 0, // 表示している日（ミリ秒）
   lst: 0, // 描いている空の恒星時（度）。この値の赤経の星が真南に来る
-  range: 'four', // 見る期間：'four' = 過去4年間、'long' = 逆行の前後 1 年ずつ、'near' = 逆行の前後
-  episode: null, // 選んでいる逆行 { start, end, width }。'four' では、表示している日にいちばん近い逆行
+  range: 'past', // 見る期間：'past' = 過去5年間、'long' = 逆行の前後 1 年ずつ、'near' = 逆行の前後
+  episode: null, // 選んでいる逆行 { start, end, width }。'past' では、表示している日にいちばん近い逆行
   baseLon: 0, // 仕組みの図の向きの基準
   win: { start: 0, end: 1 }, // 表示する期間（ミリ秒）
   track: { samples: [], episodes: [], j2000: null, hor: null, key: '' }, // 期間の中の、1 日ごとの惑星の位置
@@ -1758,26 +1765,26 @@ function neighborEpisode(dir) {
   return next && episodeInRange(next) ? next : null;
 }
 
-// 「過去4年間」：今日から 4 年ずつさかのぼった区切り。
-// 0 番が今日までの 4 年間、1 番がその前の 4 年間、-1 番が今日からの 4 年間
+// 「過去5年間」：今日から 5 年ずつさかのぼった区切り。
+// 0 番が今日までの 5 年間、1 番がその前の 5 年間、-1 番が今日からの 5 年間
 const TODAY = dayStart(Date.now());
 
-function fourYearsBound(k) {
+function pastBound(k) {
   const d = new Date(TODAY);
-  return new Date(d.getFullYear() - 4 * k, d.getMonth(), d.getDate()).getTime();
+  return new Date(d.getFullYear() - PAST_YEARS * k, d.getMonth(), d.getDate()).getTime();
 }
 
-function fourYearsOf(t) {
+function pastIndexOf(t) {
   let k = 0;
-  while (t - DAY <= fourYearsBound(k + 1)) k++;
-  while (t - DAY > fourYearsBound(k)) k--;
+  while (t - DAY <= pastBound(k + 1)) k++;
+  while (t - DAY > pastBound(k)) k--;
   return k;
 }
 
 // 始まりが逆行の途中に当たるときは、その逆行も初めから見られるように少し前から始める
-function fourYearsWindow(planet, k) {
-  const start = fourYearsBound(k + 1), cut = episodesIn(planet, start, start)[0];
-  return { start: cut ? cut.start - 30 * DAY : start, end: fourYearsBound(k) };
+function pastWindow(planet, k) {
+  const start = pastBound(k + 1), cut = episodesIn(planet, start, start)[0];
+  return { start: cut ? cut.start - 30 * DAY : start, end: pastBound(k) };
 }
 
 const isRetroAt = (t) => retro.track.episodes.some((e) => t >= e.start && t <= e.end);
@@ -2007,7 +2014,7 @@ function retroViewMoved(turned) {
 // 今の速さ（1 秒で進める日数）。「おまかせ」は、逆行に近づくほどゆっくりにする
 function retroSpeedAt(t) {
   if (retro.speed !== 'auto') return retro.speed;
-  const FAST = retro.range === 'four' ? 25 : 15;
+  const FAST = retro.range === 'past' ? 25 : 15;
   let speed = FAST;
   for (const e of retro.track.episodes) {
     const length = (e.end - e.start) / DAY;
@@ -2106,10 +2113,10 @@ function selectEpisode(e, at) {
   retro.baseLon = eclipticLon(planetDirection(planet.id, middleOf(e)));
   let start = range === 'long' ? middleOf(e) - LONG_HALF : e.start - planet.pad * DAY;
   let end = range === 'long' ? middleOf(e) + LONG_HALF : e.end + planet.pad * DAY;
-  if (range === 'four') {
-    // 選んだ逆行が入る 4 年間。日付を指定されて、そこに入らないときは、その日付が入る 4 年間
-    ({ start, end } = fourYearsWindow(planet, fourYearsOf(e.end)));
-    if (at < start || at > end + DAY) ({ start, end } = fourYearsWindow(planet, fourYearsOf(at)));
+  if (range === 'past') {
+    // 選んだ逆行が入る 5 年間。日付を指定されて、そこに入らないときは、その日付が入る 5 年間
+    ({ start, end } = pastWindow(planet, pastIndexOf(e.end)));
+    if (at < start || at > end + DAY) ({ start, end } = pastWindow(planet, pastIndexOf(at)));
   } else if (at !== undefined) {
     start = Math.min(start, at - 10 * DAY);
     end = Math.max(end, at + 10 * DAY);
@@ -2126,13 +2133,13 @@ function selectEpisode(e, at) {
 // 選んだ逆行を、始まる少し前から再生する
 function playEpisode(e) {
   selectEpisode(e);
-  playRetroFrom(retro.range === 'four' ? Math.max(retro.win.start, e.start - retro.planet.pad * DAY) : retro.win.start);
+  playRetroFrom(retro.range === 'past' ? Math.max(retro.win.start, e.start - retro.planet.pad * DAY) : retro.win.start);
 }
 
-// 「過去4年間」では、時間が進むのに合わせて、選んでいる逆行をいちばん近いものに替えていく。
-// 期間の終わりで途中までしか見えない逆行は、次の 4 年間に入れるので選ばない
+// 「過去5年間」では、時間が進むのに合わせて、選んでいる逆行をいちばん近いものに替えていく。
+// 期間の終わりで途中までしか見えない逆行は、次の 5 年間に入れるので選ばない
 function updateFocus() {
-  if (retro.range !== 'four') return;
+  if (retro.range !== 'past') return;
   const list = retro.track.episodes.filter((e) => e.end <= retro.win.end + DAY);
   if (!list.length) return;
   const e = nearestOf(list, retro.t);
@@ -2142,8 +2149,8 @@ function updateFocus() {
 }
 
 function selectRetroPlanet(planet) {
-  // 「過去4年間」では、同じ 4 年間のままにする
-  const near = retro.range === 'four' ? retro.win.end - planet.synodic * DAY : middleOf(retro.episode);
+  // 「過去5年間」では、同じ 5 年間のままにする
+  const near = retro.range === 'past' ? retro.win.end - planet.synodic * DAY : middleOf(retro.episode);
   retro.planet = planet;
   selectEpisode(nearestEpisode(planet, near));
   syncRetroPanel();
@@ -2670,7 +2677,7 @@ function startRetro({ planet, range, date } = {}) {
   // at は state.date を最後に進めた時刻。実時間のときは 1 秒ごとにしか進めないので、今の時刻だと最大 1 秒ずれる
   retro.saved = { date: state.date, at: lastFrameTime ? lastClockTime : Date.now(), speed: state.speed, playSpeed: state.playSpeed, view: { ...state.view } };
   retro.planet = RETRO_PLANETS.find((p) => p.id === planet) || RETRO_PLANETS[2];
-  retro.range = ['four', 'long', 'near'].includes(range) ? range : 'four';
+  retro.range = ['past', 'long', 'near'].includes(range) ? range : 'past';
   retro.on = true;
   state.speed = 0;
   state.selected = null;
@@ -2721,9 +2728,22 @@ function setRetroEntry(on) {
   byId('btn-guide').setAttribute('aria-label', byId('btn-guide').title);
 }
 
-// 描画方式を切り替えるときに引き継ぐ値
+// 描画方式を切り替えるときや、説明ページから戻るときに引き継ぐ値
 function retroUrlParams() {
-  return retro.on ? { retro: retro.planet.id, range: retro.range, day: new Date(retro.t).toISOString() } : {};
+  if (!retro.on) return {};
+  const running = retro.playing || (byId('retro-guide').open && playAfterGuide);
+  return { retro: retro.planet.id, range: retro.range, day: new Date(retro.t).toISOString(), ...(running && { run: '1' }) };
+}
+
+// 「逆行とは」の説明ページへのリンク。戻ったときに同じ星空になるように、押したときの日時や向きを渡す。
+// at は日時を最後に進めた時刻（実時間のとき、読んでいた間の分を進めるのに使う）。場所も含むので、サーバーに送られない # の後ろに付ける
+function setupRetroArticleLinks() {
+  document.querySelectorAll('.retro-article').forEach((a) =>
+    a.addEventListener('click', () => {
+      const at = retro.on || !lastFrameTime ? Date.now() : lastClockTime;
+      a.href = `${RETRO_ARTICLE_URL}&${stateParams()}&at=${at}`;
+    })
+  );
 }
 
 const RETRO_KEY = 'browser-planetarium-retro'; // 点を線で結ぶかどうかの保存（Canvas 版と WebGL 版で共通）
@@ -2744,6 +2764,7 @@ function setupRetro() {
     if (playAfterGuide && retro.on) playRetro(true);
   });
   setRetroEntry(false);
+  setupRetroArticleLinks();
 
   // 設定
   for (const p of RETRO_PLANETS) {
@@ -3080,10 +3101,11 @@ function main() {
   }
   resizeCanvas();
   setupGuide(showGuide);
-  // URL で逆行確認モードから始める（例：?retro=Mars&range=four&day=2025-01-16）
+  // URL で逆行確認モードから始める（例：?retro=Mars&range=past&day=2025-01-16）
   if (params.has('retro')) {
     startRetro({ planet: params.get('retro'), range: params.get('range'), date: Date.parse(params.get('day')) });
-    if (!params.has('switch')) offerRetroGuide();
+    if (params.has('run')) playRetro(true);
+    if (!params.has('switch') || params.has('intro')) offerRetroGuide(); // intro：説明ページの「逆行を見る」から来たとき
   }
 }
 
